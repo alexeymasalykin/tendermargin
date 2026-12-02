@@ -2,11 +2,12 @@ import { cookies } from "next/headers"
 import { ProjectCard } from "@/components/projects/ProjectCard"
 import { CreateProjectDialog } from "@/components/projects/CreateProjectDialog"
 import { FolderOpen } from "lucide-react"
+import { INTERNAL_API_URL } from "@/lib/api/server"
 
 async function getProjects() {
   const cookieStore = await cookies()
   const token = cookieStore.get("access_token")
-  const res = await fetch("http://fastapi:8000/api/v1/projects", {
+  const res = await fetch(`${INTERNAL_API_URL}/api/v1/projects`, {
     headers: { Cookie: `access_token=${token?.value}` },
     cache: "no-store",
   })

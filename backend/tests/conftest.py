@@ -32,8 +32,11 @@ async def db_engine():
 
 
 @pytest_asyncio.fixture(scope="function")
-async def db_session(db_engine):
+async def db_session(db_engine, monkeypatch):
+    import app.database as db_module
+
     Session = async_sessionmaker(db_engine, expire_on_commit=False)
+    monkeypatch.setattr(db_module, "AsyncSessionLocal", Session)
     async with Session() as session:
         yield session
 

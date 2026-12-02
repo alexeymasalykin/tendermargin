@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.database import get_db
 from app.deps import limiter
 from app.schemas.auth import LoginRequest, RegisterRequest, UserResponse
@@ -9,25 +10,28 @@ from app.services import auth_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-COOKIE_OPTS = {
-    "httponly": True,
-    "samesite": "lax",
-    "secure": False,  # Set True in production (HTTPS)
-}
+
+def _cookie_opts() -> dict:
+    return {
+        "httponly": True,
+        "samesite": "lax",
+        "secure": settings.cookie_secure,
+    }
 
 
 def _set_auth_cookies(response: Response, access_token: str, refresh_token: str) -> None:
+    opts = _cookie_opts()
     response.set_cookie(
         key="access_token",
         value=access_token,
         max_age=60 * 60,  # 1 hour
-        **COOKIE_OPTS,
+        **opts,
     )
     response.set_cookie(
         key="refresh_token",
         value=refresh_token,
         max_age=60 * 60 * 24 * 7,  # 7 days
-        **COOKIE_OPTS,
+        **opts,
     )
 
 
@@ -98,8 +102,9 @@ async def logout(
     raw_refresh = request.cookies.get("refresh_token")
     if raw_refresh:
         await auth_service.revoke_refresh_token(db, raw_refresh)
-    response.delete_cookie("access_token")
-    response.delete_cookie("refresh_token")
+    opts = _cookie_opts()
+    response.delete_cookie("access_token", **opts)
+    response.delete_cookie("refresh_token", **opts)
 
 
 @router.get("/me", response_model=UserResponse)

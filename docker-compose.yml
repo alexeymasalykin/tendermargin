@@ -7,6 +7,7 @@ services:
       - "127.0.0.1:3001:3000"
     environment:
       - NODE_ENV=production
+      - INTERNAL_API_URL=http://fastapi:8000
     depends_on:
       - fastapi
     restart: unless-stopped

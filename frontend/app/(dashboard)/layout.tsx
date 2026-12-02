@@ -3,13 +3,14 @@ import { redirect } from "next/navigation"
 import { TopBar } from "@/components/layout/TopBar"
 import { Sidebar } from "@/components/layout/Sidebar"
 import { ErrorBoundary } from "@/components/ErrorBoundary"
+import { INTERNAL_API_URL } from "@/lib/api/server"
 
 async function getUser() {
   const cookieStore = await cookies()
   const token = cookieStore.get("access_token")
   if (!token) return null
   try {
-    const res = await fetch("http://fastapi:8000/api/v1/auth/me", {
+    const res = await fetch(`${INTERNAL_API_URL}/api/v1/auth/me`, {
       headers: { Cookie: `access_token=${token.value}` },
       cache: "no-store",
     })

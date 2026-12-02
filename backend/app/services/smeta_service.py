@@ -23,7 +23,9 @@ except ImportError:
     parse_excel = None  # type: ignore
     parse_pdf = None  # type: ignore
     aggregate_materials = None  # type: ignore
-    _normalize_unit = None  # type: ignore
+
+    def _normalize_unit(unit: str, quantity: float) -> tuple[str, float]:  # type: ignore
+        return unit.strip(), quantity
 
 logger = logging.getLogger(__name__)
 

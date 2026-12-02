@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import type { NextRequest } from "next/server"
+import { INTERNAL_API_URL } from "@/lib/api/server"
 
 const PUBLIC_PATHS = ["/", "/login", "/register"]
 
@@ -13,7 +14,7 @@ export async function middleware(request: NextRequest) {
     // Try to refresh if we have a refresh token
     if (refreshToken) {
       try {
-        const res = await fetch("http://fastapi:8000/api/v1/auth/refresh", {
+        const res = await fetch(`${INTERNAL_API_URL}/api/v1/auth/refresh`, {
           method: "POST",
           headers: { Cookie: `refresh_token=${refreshToken.value}` },
         })

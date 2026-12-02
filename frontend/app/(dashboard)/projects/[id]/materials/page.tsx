@@ -2,11 +2,12 @@ import { cookies } from "next/headers"
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs"
 import { MaterialsTable } from "@/components/materials/MaterialsTable"
 import type { Material } from "@/types/api"
+import { INTERNAL_API_URL } from "@/lib/api/server"
 
 async function getMaterials(projectId: string): Promise<Material[]> {
   const cookieStore = await cookies()
   const token = cookieStore.get("access_token")
-  const res = await fetch(`http://fastapi:8000/api/v1/projects/${projectId}/materials`, {
+  const res = await fetch(`${INTERNAL_API_URL}/api/v1/projects/${projectId}/materials`, {
     headers: { Cookie: `access_token=${token?.value}` },
     cache: "no-store",
   })

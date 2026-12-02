@@ -28,14 +28,14 @@ jobs:
       - name: Lint
         run: |
           pip install ruff
-          ruff check . --ignore F821,E402
+          ruff check --select E4,E7,E9,F --ignore F821,E402 .
 
       - name: Run tests
         env:
           JWT_SECRET: ci-test-secret-not-for-production
           DATABASE_URL: "sqlite+aiosqlite://"
           UPLOAD_DIR: /tmp/uploads
-        run: python -m pytest tests/test_auth.py tests/test_projects.py -v
+        run: python -m pytest tests/ -v
 
   frontend:
     runs-on: ubuntu-latest

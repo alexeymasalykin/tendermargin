@@ -16,23 +16,32 @@ from core.materials import MaterialRow
 
 load_dotenv()
 
-MODEL = "anthropic/claude-sonnet-4"
+DEFAULT_LLM_BASE_URL = "https://openai.bothub.chat/v1"
+DEFAULT_LLM_MODEL = "gpt-4o-mini"
+DEFAULT_LLM_TIMEOUT = 60
+
+
+def _get_llm_model() -> str:
+    return os.getenv("LLM_MODEL") or DEFAULT_LLM_MODEL
 
 
 def _get_client() -> OpenAI:
-    api_key = os.getenv("OPENROUTER_API_KEY")
+    api_key = os.getenv("LLM_API_KEY") or os.getenv("OPENROUTER_API_KEY")
     if not api_key:
-        raise ValueError("OPENROUTER_API_KEY not set in .env")
+        raise ValueError("LLM_API_KEY not set in .env")
+    base_url = os.getenv("LLM_BASE_URL") or DEFAULT_LLM_BASE_URL
+    timeout = float(os.getenv("LLM_TIMEOUT_SECONDS") or DEFAULT_LLM_TIMEOUT)
     return OpenAI(
-        base_url="https://openrouter.ai/api/v1",
+        base_url=base_url,
         api_key=api_key,
+        timeout=timeout,
     )
 
 
 def _chat(client: OpenAI, prompt: str, max_tokens: int = 2000) -> str:
     """Send a single prompt and return the text response."""
     response = client.chat.completions.create(
-        model=MODEL,
+        model=_get_llm_model(),
         max_tokens=max_tokens,
         messages=[{"role": "user", "content": prompt}],
     )

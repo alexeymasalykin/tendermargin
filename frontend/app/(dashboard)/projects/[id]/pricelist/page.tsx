@@ -2,11 +2,12 @@ import { cookies } from "next/headers"
 import { PricelistWizard } from "@/components/pricelist/PricelistWizard"
 import { MappingTable } from "@/components/pricelist/MappingTable"
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs"
+import { INTERNAL_API_URL } from "@/lib/api/server"
 
 async function getMatches(projectId: string) {
   const cookieStore = await cookies()
   const token = cookieStore.get("access_token")
-  const res = await fetch(`http://fastapi:8000/api/v1/projects/${projectId}/pricelist/matches`, {
+  const res = await fetch(`${INTERNAL_API_URL}/api/v1/projects/${projectId}/pricelist/matches`, {
     headers: { Cookie: `access_token=${token?.value}` },
     cache: "no-store",
   })

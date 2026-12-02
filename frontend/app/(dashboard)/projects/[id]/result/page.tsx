@@ -6,11 +6,12 @@ import { ExportMarginButton } from "@/components/result/ExportMarginButton"
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs"
 import { formatMoney, formatPercent } from "@/lib/utils"
 import type { MarginResult } from "@/types/api"
+import { INTERNAL_API_URL } from "@/lib/api/server"
 
 async function getMargin(projectId: string): Promise<MarginResult | null> {
   const cookieStore = await cookies()
   const token = cookieStore.get("access_token")
-  const res = await fetch(`http://fastapi:8000/api/v1/projects/${projectId}/margin`, {
+  const res = await fetch(`${INTERNAL_API_URL}/api/v1/projects/${projectId}/margin`, {
     headers: { Cookie: `access_token=${token?.value}` },
     cache: "no-store",
   })

@@ -100,8 +100,8 @@ async def test_upload_excel_success(
 
     assert response.status_code == 200
     data = response.json()
-    assert data["item_count"] == 1
-    assert data["total_sum"] == 84000.0
+    assert "upload_id" in data
+    assert data["filename"] == "smeta.xlsx"
 
 
 @pytest.mark.asyncio

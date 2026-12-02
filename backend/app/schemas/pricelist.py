@@ -54,6 +54,8 @@ class PricelistMatchOut(BaseModel):
     status: str
     updated_at: datetime
 
+    model_config = {"from_attributes": True}
+
 
 class PricelistMatchUpdate(BaseModel):
     id: uuid.UUID

@@ -50,7 +50,7 @@ async def test_upload_pricelist_invalid_extension(
 ) -> None:
     resp = await auth_client.post(
         f"/api/v1/projects/{project_id}/pricelist/upload",
-        files={"file": ("prices.pdf", io.BytesIO(b"%PDF fake"), "application/pdf")},
+        files={"file": ("prices.txt", io.BytesIO(b"plain text"), "text/plain")},
     )
     assert resp.status_code == 400
 

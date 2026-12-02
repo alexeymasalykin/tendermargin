@@ -1,11 +1,12 @@
 import { cookies } from "next/headers"
 import { ContractorTable } from "@/components/contractor/ContractorTable"
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs"
+import { INTERNAL_API_URL } from "@/lib/api/server"
 
 async function getContractorPrices(projectId: string) {
   const cookieStore = await cookies()
   const token = cookieStore.get("access_token")
-  const res = await fetch(`http://fastapi:8000/api/v1/projects/${projectId}/contractor-prices`, {
+  const res = await fetch(`${INTERNAL_API_URL}/api/v1/projects/${projectId}/contractor-prices`, {
     headers: { Cookie: `access_token=${token?.value}` },
     cache: "no-store",
   })

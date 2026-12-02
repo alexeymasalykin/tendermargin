@@ -2,12 +2,13 @@ import { cookies } from "next/headers"
 import { SmetaUpload } from "@/components/smeta/SmetaUpload"
 import { SmetaTable } from "@/components/smeta/SmetaTable"
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs"
+import { INTERNAL_API_URL } from "@/lib/api/server"
 
 async function getSmetaItems(projectId: string) {
   const cookieStore = await cookies()
   const token = cookieStore.get("access_token")
   const res = await fetch(
-    `http://fastapi:8000/api/v1/projects/${projectId}/smeta/items?size=200`,
+    `${INTERNAL_API_URL}/api/v1/projects/${projectId}/smeta/items?size=200`,
     { headers: { Cookie: `access_token=${token?.value}` }, cache: "no-store" }
   )
   if (!res.ok) return { items: [], total: 0 }

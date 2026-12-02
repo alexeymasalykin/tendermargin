@@ -4,11 +4,12 @@ import { ProgressStep } from "@/components/projects/ProgressStep"
 import { Breadcrumbs } from "@/components/layout/Breadcrumbs"
 import { formatMoney, formatPercent } from "@/lib/utils"
 import type { ProjectDetail } from "@/types/api"
+import { INTERNAL_API_URL } from "@/lib/api/server"
 
 async function getProject(id: string): Promise<ProjectDetail> {
   const cookieStore = await cookies()
   const token = cookieStore.get("access_token")
-  const res = await fetch(`http://fastapi:8000/api/v1/projects/${id}`, {
+  const res = await fetch(`${INTERNAL_API_URL}/api/v1/projects/${id}`, {
     headers: { Cookie: `access_token=${token?.value}` },
     cache: "no-store",
   })

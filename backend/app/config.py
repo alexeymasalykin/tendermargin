@@ -11,7 +11,14 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 7
 
     cors_origins: list[str] = ["http://localhost:3000", "http://localhost:3001"]
-    openrouter_api_key: str = ""
+    cookie_secure: bool = False
+
+    llm_base_url: str = "https://openai.bothub.chat/v1"
+    llm_api_key: str = ""
+    llm_model: str = "gpt-4o-mini"
+    llm_timeout_seconds: int = 60
+    openrouter_api_key: str = ""  # Deprecated fallback
+
     upload_dir: str = "/app/uploads"
     max_upload_size_mb: int = 200
 
