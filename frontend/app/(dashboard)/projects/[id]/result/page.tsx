@@ -2,6 +2,7 @@ import { cookies } from "next/headers"
 import { MarginChart } from "@/components/result/MarginChart"
 import { ResultTable } from "@/components/result/ResultTable"
 import { ExportMarginButton } from "@/components/result/ExportMarginButton"
+import { AuctionSimulator } from "@/components/result/AuctionSimulator"
 import { formatMoney, formatPercent, cn } from "@/lib/utils"
 import type { MarginResult } from "@/types/api"
 import { INTERNAL_API_URL } from "@/lib/api/server"
@@ -116,6 +117,10 @@ export default async function ResultPage({ params }: { params: Promise<{ id: str
                 <span>
                   Цена пол <strong className="font-mono tabular-nums font-medium text-foreground">{formatCompactRub(margin.floor_price)}</strong>
                 </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Покрытие <strong className="font-mono tabular-nums font-medium text-foreground">{margin.coverage_pct.toFixed(0)}%</strong>
+                </span>
               </div>
             </section>
 
@@ -124,6 +129,8 @@ export default async function ResultPage({ params }: { params: Promise<{ id: str
               <MarginChart items={margin.items} />
             </section>
           </div>
+
+          <AuctionSimulator projectId={id} margin={margin} />
 
           <ResultTable items={margin.items} />
         </div>

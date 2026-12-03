@@ -4,10 +4,17 @@ export interface User {
   name: string
 }
 
+export type TaxRegime = "osno" | "usn_income" | "usn_profit"
+
 export interface Project {
   id: string
   name: string
   description: string
+  target_margin_pct?: number
+  tax_regime?: TaxRegime
+  tax_rate_pct?: number
+  overhead_pct?: number
+  extra_costs?: number
   created_at: string
   updated_at: string
 }
@@ -111,6 +118,15 @@ export interface MarginItem {
   has_price: boolean
 }
 
+export interface SectionSummary {
+  section: string
+  item_count: number
+  ceiling: number
+  cost: number
+  margin: number
+  margin_pct: number
+}
+
 export interface MarginResult {
   total_ceiling: number
   total_cost: number
@@ -119,6 +135,14 @@ export interface MarginResult {
   min_profit: number
   max_discount_pct: number
   floor_price: number
+  direct_cost: number
+  overhead_cost: number
+  tax_amount: number
+  target_margin_pct: number
+  tax_regime: TaxRegime
+  tax_rate_pct: number
+  overhead_pct: number
+  extra_costs: number
   priced_ceiling: number
   coverage_pct: number
   unpriced_count: number
@@ -128,6 +152,7 @@ export interface MarginResult {
   material_ceiling: number
   material_cost: number
   material_margin: number
+  sections: SectionSummary[]
   items: MarginItem[]
 }
 

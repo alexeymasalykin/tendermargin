@@ -50,6 +50,11 @@ async def create_project(
         user_id=current_user.id,
         name=body.name,
         description=body.description,
+        target_margin_pct=body.target_margin_pct,
+        tax_regime=body.tax_regime,
+        tax_rate_pct=body.tax_rate_pct,
+        overhead_pct=body.overhead_pct,
+        extra_costs=body.extra_costs,
     )
     db.add(project)
     await db.commit()
@@ -69,6 +74,11 @@ async def get_project(
         id=project.id,
         name=project.name,
         description=project.description,
+        target_margin_pct=float(project.target_margin_pct),
+        tax_regime=project.tax_regime,  # type: ignore[arg-type]
+        tax_rate_pct=float(project.tax_rate_pct),
+        overhead_pct=float(project.overhead_pct),
+        extra_costs=float(project.extra_costs),
         created_at=project.created_at,
         updated_at=project.updated_at,
         progress=progress,
@@ -88,6 +98,16 @@ async def update_project(
         project.name = body.name
     if body.description is not None:
         project.description = body.description
+    if body.target_margin_pct is not None:
+        project.target_margin_pct = body.target_margin_pct
+    if body.tax_regime is not None:
+        project.tax_regime = body.tax_regime
+    if body.tax_rate_pct is not None:
+        project.tax_rate_pct = body.tax_rate_pct
+    if body.overhead_pct is not None:
+        project.overhead_pct = body.overhead_pct
+    if body.extra_costs is not None:
+        project.extra_costs = body.extra_costs
     project.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(project)

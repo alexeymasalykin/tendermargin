@@ -427,3 +427,86 @@ async def test_margin_coverage_with_negative_deduction(
     assert data["priced_ceiling"] == pytest.approx(200000.0)
     assert data["coverage_pct"] == pytest.approx(66.7, abs=0.1)
     assert data["unpriced_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_margin_economics_usn_income_and_overheads(
+    auth_client: AsyncClient, project_with_prices: str
+) -> None:
+    """Custom target_margin_pct, overhead_pct, extra_costs, and USN Income 6% must be accurately applied."""
+    # Update project economics
+    upd = await auth_client.put(
+        f"/api/v1/projects/{project_with_prices}",
+        json={
+            "target_margin_pct": 10.0,
+            "tax_regime": "usn_income",
+            "tax_rate_pct": 6.0,
+            "overhead_pct": 2.0,
+            "extra_costs": 5000.0,
+        },
+    )
+    assert upd.status_code == 200
+    assert upd.json()["tax_regime"] == "usn_income"
+    assert upd.json()["target_margin_pct"] == 10.0
+
+    resp = await auth_client.get(f"/api/v1/projects/{project_with_prices}/margin")
+    assert resp.status_code == 200
+    data = resp.json()
+
+    # In project_with_prices: ceiling = 84000, direct_cost = 69600
+    # overhead_cost = 84000 * 0.02 + 5000 = 6680 -> base_cost = 76280
+    # tax_amount = 84000 * 0.06 = 5040 -> total_cost = 81320
+    # total_margin = 84000 - 81320 = 2680
+    # min_profit = 84000 * 0.10 = 8400
+    # floor_price = (76280 + 8400) / (1 - 0.06) = 84680 / 0.94 = 90085.11
+    assert data["direct_cost"] == pytest.approx(69600.0)
+    assert data["overhead_cost"] == pytest.approx(6680.0)
+    assert data["tax_amount"] == pytest.approx(5040.0)
+    assert data["total_cost"] == pytest.approx(81320.0)
+    assert data["total_margin"] == pytest.approx(2680.0)
+    assert data["min_profit"] == pytest.approx(8400.0)
+    assert data["floor_price"] == pytest.approx(90085.11, abs=0.05)
+
+    # Verify self-consistency: at contract_price = floor_price, net profit == min_profit
+    p_floor = data["floor_price"]
+    net_at_floor = p_floor * (1 - 0.06) - (data["direct_cost"] + data["overhead_cost"])
+    assert net_at_floor == pytest.approx(data["min_profit"], abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_margin_economics_usn_profit_and_excel_sections(
+    auth_client: AsyncClient, project_with_prices: str
+) -> None:
+    """USN Profit 15% + sections summary in API and second sheet in Excel export."""
+    from openpyxl import load_workbook
+
+    upd = await auth_client.put(
+        f"/api/v1/projects/{project_with_prices}",
+        json={
+            "target_margin_pct": 5.0,
+            "tax_regime": "usn_profit",
+            "tax_rate_pct": 15.0,
+            "overhead_pct": 0.0,
+            "extra_costs": 0.0,
+        },
+    )
+    assert upd.status_code == 200
+
+    resp = await auth_client.get(f"/api/v1/projects/{project_with_prices}/margin")
+    assert resp.status_code == 200
+    data = resp.json()
+
+    # ceiling = 84000, direct_cost = 69600 -> pre_tax = 14400
+    # 15% of 14400 = 2160 > 1% of 84000 (840) -> tax_amount = 2160
+    assert data["tax_amount"] == pytest.approx(2160.0)
+    assert data["total_margin"] == pytest.approx(12240.0)
+    assert len(data["sections"]) >= 1
+    assert sum(s["ceiling"] for s in data["sections"]) == pytest.approx(data["total_ceiling"])
+
+    # Verify Excel export has both sheets
+    exp = await auth_client.post(f"/api/v1/projects/{project_with_prices}/margin/export")
+    assert exp.status_code == 200
+    wb = load_workbook(io.BytesIO(exp.content))
+    assert "Расчёт маржи" in wb.sheetnames
+    assert "Сводка по разделам" in wb.sheetnames
+    wb.close()
