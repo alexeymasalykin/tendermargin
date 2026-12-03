@@ -1,34 +1,42 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List
+from typing import List
 
 from fastapi import HTTPException, UploadFile
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import logging
-
 from app.config import settings
 from app.models.material import Material
-from app.models.pricelist import PricelistMatch, PricelistUpload, SupplierPriceLibrary
+from app.models.pricelist import MappingTask, PricelistMatch, PricelistUpload, SupplierPriceLibrary
 from app.schemas.pricelist import (
+    PricelistMapStatus,
     PricelistMatchOut,
     PricelistMatchPartial,
-    PricelistMapStatus,
     PricelistStructure,
     PricelistUploadResult,
 )
 
+# Ensure repo root is on sys.path so `core.*` imports resolve when running from `backend/`
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 logger = logging.getLogger(__name__)
 
-# In-memory task registry: { task_id: PricelistMapStatus }
-_TASK_REGISTRY: Dict[str, PricelistMapStatus] = {}
-
 ALLOWED_PRICELIST_EXTENSIONS = {".xlsx", ".xls", ".pdf"}
+PREVIEW_ROWS_LIMIT = 8
+MAPPING_BATCH_SIZE = 12
+
+# Strong references to running background tasks so GC cannot collect them mid-flight
+_BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 
 def _validate_pricelist_file(filename: str) -> None:
@@ -38,6 +46,61 @@ def _validate_pricelist_file(filename: str) -> None:
             status_code=400,
             detail=f"Invalid extension '{ext}'. Allowed: .xlsx, .xls, .pdf",
         )
+
+
+def _normalize_material_name(name: str) -> str:
+    """Normalize material name for library lookup: lowercase, collapse whitespace."""
+    s = name.lower().strip()
+    return re.sub(r"\s+", " ", s)
+
+
+def _clamp_structure_values(
+    header_row: int,
+    name_col: int,
+    price_col: int,
+    unit_col: int | None,
+    vat_included: bool,
+    vat_rate: float,
+) -> dict:
+    safe_unit = unit_col if (unit_col is not None and unit_col >= 0) else None
+    return {
+        "header_row": max(0, int(header_row)),
+        "name_col": max(0, int(name_col)),
+        "price_col": max(0, int(price_col)),
+        "unit_col": safe_unit,
+        "vat_included": bool(vat_included),
+        "vat_rate": max(0.0, min(100.0, float(vat_rate))),
+    }
+
+
+def _resolve_core_structure(structure: PricelistStructure) -> dict:
+    """Resolve 0-based column/row indices from PricelistStructure, supporting legacy `extra`."""
+    ex = structure.extra or {}
+    fields_set = structure.model_fields_set
+
+    header_row = structure.header_row if "header_row" in fields_set else int(ex.get("header_row", structure.header_row) or 0)
+    name_col = structure.name_col if "name_col" in fields_set else int(ex.get("name_col", structure.name_col) or 0)
+    price_col = structure.price_col if "price_col" in fields_set else int(
+        ex.get("price_col") if ex.get("price_col") is not None else structure.price_col
+    )
+    if "unit_col" in fields_set:
+        unit_col = structure.unit_col
+    elif "unit_col" in ex:
+        unit_col = int(ex["unit_col"]) if ex["unit_col"] is not None else None
+    else:
+        unit_col = structure.unit_col
+    vat_included = structure.vat_included if "vat_included" in fields_set else bool(ex.get("vat_included", structure.vat_included))
+    raw_vat = ex.get("vat_rate") if "vat_rate" not in fields_set and "vat_rate" in ex else structure.vat_rate
+    vat_rate = float(raw_vat) if raw_vat is not None else 20.0
+
+    return _clamp_structure_values(
+        header_row=header_row,
+        name_col=name_col,
+        price_col=price_col,
+        unit_col=unit_col,
+        vat_included=vat_included,
+        vat_rate=vat_rate,
+    )
 
 
 async def upload_pricelist(
@@ -59,13 +122,15 @@ async def upload_pricelist(
     await db.execute(delete(PricelistMatch).where(PricelistMatch.project_id == project_id))
     await db.execute(delete(PricelistUpload).where(PricelistUpload.project_id == project_id))
 
+    upload_id = uuid.uuid4()
     upload_dir = Path(settings.upload_dir) / str(project_id) / "pricelist"
     upload_dir.mkdir(parents=True, exist_ok=True)
     safe_name = Path(upload.filename or "pricelist.xlsx").name
-    file_path = upload_dir / safe_name
+    file_path = upload_dir / f"{upload_id}_{safe_name}"
     file_path.write_bytes(content)
 
     pl_upload = PricelistUpload(
+        id=upload_id,
         project_id=project_id,
         filename=safe_name,
         file_path=str(file_path),
@@ -90,41 +155,91 @@ async def detect_structure(
     if pl_upload is None:
         raise HTTPException(status_code=400, detail="No pricelist uploaded for this project")
 
-    try:
-        from core.pricelist_mapper import detect_structure as core_detect
-        structure_data = core_detect(pl_upload.file_path)
-        if not isinstance(structure_data, dict):
-            structure_data = vars(structure_data)
-    except ImportError:
-        logger.warning("core.pricelist_mapper not available, skipping structure detection")
-        structure_data = {}
-    except Exception as e:
-        logger.error("Failed to detect pricelist structure: %s", e, exc_info=True)
-        structure_data = {}
+    structure_data: dict = {}
+    preview_rows: list[list[str]] = []
 
-    pl_upload.structure_json = structure_data
+    try:
+        from core.pricelist_mapper import (
+            detect_structure as core_detect,
+            read_pricelist_preview,
+        )
+
+        preview_rows = await asyncio.to_thread(
+            read_pricelist_preview, pl_upload.file_path, PREVIEW_ROWS_LIMIT
+        )
+        detected = await asyncio.to_thread(core_detect, pl_upload.file_path)
+        structure_data = detected if isinstance(detected, dict) else vars(detected)
+    except ImportError:
+        logger.warning("core.pricelist_mapper not available, returning default structure")
+    except Exception as exc:
+        logger.error("Failed to detect pricelist structure: %s", exc, exc_info=True)
+
+    raw_unit = structure_data.get("unit_col")
+    raw_vat_rate = structure_data.get("vat_rate")
+    clamped = _clamp_structure_values(
+        header_row=int(structure_data.get("header_row", 0) or 0),
+        name_col=int(structure_data.get("name_col", 0) or 0),
+        price_col=int(structure_data["price_col"]) if structure_data.get("price_col") is not None else 1,
+        unit_col=int(raw_unit) if raw_unit is not None else None,
+        vat_included=bool(structure_data.get("vat_included", True)),
+        vat_rate=float(raw_vat_rate) if raw_vat_rate is not None else 20.0,
+    )
+    header_row = clamped["header_row"]
+    name_col = clamped["name_col"]
+    price_col = clamped["price_col"]
+    unit_col = clamped["unit_col"]
+    vat_included = clamped["vat_included"]
+    vat_rate = clamped["vat_rate"]
+
+    raw_columns: list[str] = []
+    if 0 <= header_row < len(preview_rows):
+        raw_columns = preview_rows[header_row]
+
+    persisted = {
+        "header_row": header_row,
+        "name_col": name_col,
+        "price_col": price_col,
+        "unit_col": unit_col,
+        "vat_included": vat_included,
+        "vat_rate": vat_rate,
+    }
+    pl_upload.structure_json = persisted
     await db.commit()
 
     return PricelistStructure(
-        name_column=structure_data.get("name_column"),
-        unit_column=structure_data.get("unit_column"),
-        price_column=structure_data.get("price_column"),
-        raw_columns=structure_data.get("raw_columns", []),
-        extra={k: v for k, v in structure_data.items()
-               if k not in {"name_column", "unit_column", "price_column", "raw_columns"}},
+        header_row=header_row,
+        name_col=name_col,
+        price_col=price_col,
+        unit_col=unit_col,
+        vat_included=vat_included,
+        vat_rate=vat_rate,
+        preview_rows=preview_rows,
+        name_column=raw_columns[name_col] if 0 <= name_col < len(raw_columns) else None,
+        unit_column=(
+            raw_columns[unit_col]
+            if unit_col is not None and 0 <= unit_col < len(raw_columns)
+            else None
+        ),
+        price_column=raw_columns[price_col] if 0 <= price_col < len(raw_columns) else None,
+        raw_columns=raw_columns,
+        extra=persisted,
     )
 
 
 async def _run_mapping_task(
-    task_id: str,
+    task_id: uuid.UUID,
     project_id: uuid.UUID,
     structure: PricelistStructure,
     user_id: uuid.UUID,
 ) -> None:
     from app.database import AsyncSessionLocal
 
-    task = _TASK_REGISTRY[task_id]
     async with AsyncSessionLocal() as db:
+        task_res = await db.execute(select(MappingTask).where(MappingTask.id == task_id))
+        task = task_res.scalar_one_or_none()
+        if task is None:
+            return
+
         try:
             mat_result = await db.execute(
                 select(Material).where(Material.project_id == project_id)
@@ -140,8 +255,10 @@ async def _run_mapping_task(
             pl_upload = pl_result.scalar_one_or_none()
             if pl_upload is None:
                 raise ValueError("No pricelist upload found")
+            initial_upload_id = pl_upload.id
 
             task.total = len(materials)
+            await db.commit()
 
             # Library lookup: find cached prices for materials (skip LLM for known prices)
             lib_result = await db.execute(
@@ -149,9 +266,8 @@ async def _run_mapping_task(
             )
             library = {(e.normalized_name, e.unit): e for e in lib_result.scalars().all()}
 
-            # Split materials: cached vs need-LLM
             cached_matches: dict[int, dict] = {}
-            materials_for_llm: list[tuple[int, object]] = []
+            materials_for_llm: list[tuple[int, Material]] = []
             for i, mat in enumerate(materials):
                 norm = _normalize_material_name(mat.name)
                 lib_entry = library.get((norm, mat.unit or ""))
@@ -160,9 +276,14 @@ async def _run_mapping_task(
                         "supplier_name": lib_entry.supplier_name,
                         "supplier_price": float(lib_entry.price),
                         "confidence": 1.0,
+                        "unit_mismatch": False,
                     }
                 else:
                     materials_for_llm.append((i, mat))
+
+            if cached_matches:
+                task.progress = len(cached_matches)
+                await db.commit()
 
             try:
                 from core.materials import MaterialRow
@@ -172,19 +293,21 @@ async def _run_mapping_task(
                     read_pricelist_data,
                 )
 
-                ex = structure.extra or {}
+                resolved = _resolve_core_structure(structure)
                 core_structure = CoreStructure(
-                    header_row=int(ex.get("header_row") or 0),
-                    name_col=int(ex.get("name_col") or 0),
-                    price_col=int(ex.get("price_col") or 0),
-                    unit_col=int(ex["unit_col"]) if ex.get("unit_col") is not None else None,
-                    vat_included=bool(ex.get("vat_included", True)),
-                    vat_rate=float(ex.get("vat_rate") or 20),
+                    header_row=resolved["header_row"],
+                    name_col=resolved["name_col"],
+                    price_col=resolved["price_col"],
+                    unit_col=resolved["unit_col"],
+                    vat_included=resolved["vat_included"],
+                    vat_rate=resolved["vat_rate"],
                 )
 
-                loop = asyncio.get_event_loop()
-                pricelist_items = await loop.run_in_executor(
-                    None, read_pricelist_data, pl_upload.file_path, core_structure,
+                pl_upload.structure_json = resolved
+                await db.commit()
+
+                pricelist_items = await asyncio.to_thread(
+                    read_pricelist_data, pl_upload.file_path, core_structure
                 )
 
                 material_rows = [
@@ -199,20 +322,28 @@ async def _run_mapping_task(
                     for orig_idx, m in materials_for_llm
                 ]
 
+                matches_raw = []
                 if material_rows and pricelist_items:
-                    matches_raw = await loop.run_in_executor(
-                        None, map_materials, material_rows, pricelist_items,
-                    )
-                else:
-                    matches_raw = []
+                    done_count = len(cached_matches)
+                    for batch_start in range(0, len(material_rows), MAPPING_BATCH_SIZE):
+                        chunk = material_rows[batch_start : batch_start + MAPPING_BATCH_SIZE]
+                        chunk_matches = await asyncio.to_thread(
+                            map_materials, chunk, pricelist_items, MAPPING_BATCH_SIZE
+                        )
+                        matches_raw.extend(chunk_matches)
+                        done_count += len(chunk)
+                        task.progress = min(done_count, len(materials))
+                        task.updated_at = datetime.now(timezone.utc)
+                        await db.commit()
 
                 best_by_material: dict[int, dict] = {}
                 for mm in matches_raw:
                     idx = mm.material_index
                     entry = {
-                        "supplier_name": mm.supplier_name,
-                        "supplier_price": mm.supplier_price,
+                        "supplier_name": mm.supplier_name or None,
+                        "supplier_price": mm.supplier_price if mm.pricelist_index is not None else None,
                         "confidence": mm.confidence,
+                        "unit_mismatch": mm.unit_mismatch,
                     }
                     if idx not in best_by_material or mm.confidence > best_by_material[idx]["confidence"]:
                         best_by_material[idx] = entry
@@ -220,85 +351,175 @@ async def _run_mapping_task(
                 best_by_material.update(cached_matches)
 
                 matches_dicts = [
-                    best_by_material.get(i, {"supplier_name": None, "supplier_price": None, "confidence": 0.0})
+                    best_by_material.get(
+                        i,
+                        {
+                            "supplier_name": None,
+                            "supplier_price": None,
+                            "confidence": 0.0,
+                            "unit_mismatch": False,
+                        },
+                    )
                     for i in range(len(materials))
                 ]
             except ImportError:
-                matches_dicts = [{"supplier_name": None, "supplier_price": None, "confidence": 0.0}
-                                 for _ in materials]
+                matches_dicts = [
+                    {
+                        "supplier_name": None,
+                        "supplier_price": None,
+                        "confidence": 0.0,
+                        "unit_mismatch": False,
+                    }
+                    for _ in materials
+                ]
+
+            # Guard against race with a newer upload or a newer mapping task
+            cur_pl_res = await db.execute(
+                select(PricelistUpload.id)
+                .where(PricelistUpload.project_id == project_id)
+                .order_by(PricelistUpload.created_at.desc())
+                .limit(1)
+            )
+            latest_upload_id = cur_pl_res.scalar_one_or_none()
+
+            latest_task_res = await db.execute(
+                select(MappingTask.id)
+                .where(
+                    MappingTask.project_id == project_id,
+                    MappingTask.task_type == "supplier",
+                )
+                .order_by(MappingTask.created_at.desc())
+                .limit(1)
+            )
+            latest_task_id = latest_task_res.scalar_one_or_none()
+
+            if latest_upload_id != initial_upload_id or latest_task_id != task_id:
+                task.status = "failed"
+                task.error = "Superseded by a newer upload or mapping task"
+                task.updated_at = datetime.now(timezone.utc)
+                await db.commit()
+                return
 
             await db.execute(
                 delete(PricelistMatch).where(PricelistMatch.project_id == project_id)
             )
 
-            for i, (mat, match) in enumerate(zip(materials, matches_dicts)):
+            partials: list[dict] = []
+            for mat, match in zip(materials, matches_dicts):
                 confidence = float(match.get("confidence", 0))
-                status = "accepted" if confidence >= 0.85 else "pending"
+                supplier_price = match.get("supplier_price")
+                unit_mismatch = bool(match.get("unit_mismatch", False))
+                # Do not auto-accept when unit_mismatch is detected
+                status = (
+                    "accepted"
+                    if confidence >= 0.85 and supplier_price is not None and not unit_mismatch
+                    else "pending"
+                )
                 pm = PricelistMatch(
                     project_id=project_id,
                     material_id=mat.id,
                     supplier_name=match.get("supplier_name"),
-                    supplier_price=match.get("supplier_price"),
+                    supplier_price=supplier_price,
                     confidence=confidence,
                     status=status,
+                    unit_mismatch=unit_mismatch,
                 )
                 db.add(pm)
 
-                partial = PricelistMatchPartial(
-                    material_name=mat.name,
-                    supplier_name=match.get("supplier_name"),
-                    supplier_price=match.get("supplier_price"),
-                    confidence=confidence,
-                    status=status,
+                partials.append(
+                    PricelistMatchPartial(
+                        material_name=mat.name,
+                        supplier_name=match.get("supplier_name"),
+                        supplier_price=supplier_price,
+                        confidence=confidence,
+                        status=status,
+                        unit_mismatch=unit_mismatch,
+                    ).model_dump()
                 )
-                task.matches.append(partial)
-                task.progress = i + 1
 
-                if (i + 1) % 5 == 0:
-                    await db.flush()
-                    await asyncio.sleep(0)
-
-            await db.commit()
+            task.matches_json = partials
+            task.progress = len(materials)
             task.status = "completed"
+            task.updated_at = datetime.now(timezone.utc)
+            await db.commit()
 
         except Exception as exc:
-            import logging
-            logging.getLogger(__name__).exception("Mapping task failed: %s", exc)
-            task.status = "failed"
-            task.error = str(exc)
+            logger.exception("Mapping task %s failed: %s", task_id, exc)
             try:
                 await db.rollback()
+                err_res = await db.execute(select(MappingTask).where(MappingTask.id == task_id))
+                err_task = err_res.scalar_one_or_none()
+                if err_task is not None:
+                    err_task.status = "failed"
+                    err_task.error = str(exc)
+                    err_task.updated_at = datetime.now(timezone.utc)
+                    await db.commit()
             except Exception:
-                pass
+                logger.exception("Failed to persist mapping task failure state")
 
 
-def start_mapping_task(
+async def start_mapping_task(
     project_id: uuid.UUID,
     structure: PricelistStructure,
     user_id: uuid.UUID,
+    db: AsyncSession,
 ) -> str:
-    task_id = str(uuid.uuid4())
-    _TASK_REGISTRY[task_id] = PricelistMapStatus(
-        status="running", progress=0, total=0, matches=[]
+    task = MappingTask(
+        project_id=project_id,
+        task_type="supplier",
+        status="running",
+        progress=0,
+        total=0,
+        matches_json=[],
     )
-    asyncio.ensure_future(
-        _run_mapping_task(task_id, project_id, structure, user_id)
+    db.add(task)
+    await db.commit()
+    await db.refresh(task)
+
+    bg_task = asyncio.create_task(
+        _run_mapping_task(task.id, project_id, structure, user_id)
     )
-    return task_id
+    _BACKGROUND_TASKS.add(bg_task)
+    bg_task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return str(task.id)
 
 
-def get_task_status(task_id: str) -> PricelistMapStatus:
-    task = _TASK_REGISTRY.get(task_id)
+async def get_task_status(
+    project_id: uuid.UUID,
+    task_id: str,
+    db: AsyncSession,
+) -> PricelistMapStatus:
+    try:
+        tid = uuid.UUID(task_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    result = await db.execute(
+        select(MappingTask).where(
+            MappingTask.id == tid,
+            MappingTask.project_id == project_id,
+            MappingTask.task_type == "supplier",
+        )
+    )
+    task = result.scalar_one_or_none()
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    return task
+
+    matches = [PricelistMatchPartial(**m) for m in (task.matches_json or [])]
+    return PricelistMapStatus(
+        status=task.status,
+        progress=task.progress,
+        total=task.total,
+        matches=matches,
+        error=task.error,
+    )
 
 
 async def list_pricelist_matches(
     project_id: uuid.UUID, db: AsyncSession
 ) -> List[PricelistMatchOut]:
     result = await db.execute(
-        select(PricelistMatch, Material.name)
+        select(PricelistMatch, Material.name, Material.unit)
         .join(Material, PricelistMatch.material_id == Material.id)
         .where(PricelistMatch.project_id == project_id)
         .order_by(PricelistMatch.updated_at)
@@ -308,22 +529,16 @@ async def list_pricelist_matches(
             id=m.id,
             material_id=m.material_id,
             material_name=name,
+            material_unit=unit or "",
             supplier_name=m.supplier_name,
             supplier_price=float(m.supplier_price) if m.supplier_price is not None else None,
             confidence=float(m.confidence) if m.confidence is not None else None,
             status=m.status,
+            unit_mismatch=bool(m.unit_mismatch),
             updated_at=m.updated_at,
         )
-        for m, name in result.all()
+        for m, name, unit in result.all()
     ]
-
-
-def _normalize_material_name(name: str) -> str:
-    """Normalize material name for library lookup: lowercase, collapse whitespace."""
-    import re
-    s = name.lower().strip()
-    s = re.sub(r"\s+", " ", s)
-    return s
 
 
 async def update_matches(
@@ -337,14 +552,13 @@ async def update_matches(
     )
     matches_map = {str(m.id): m for m in result.scalars().all()}
 
-    # Pre-load materials for library sync
     mat_result = await db.execute(
         select(Material).where(Material.project_id == project_id)
     )
     materials_by_id = {m.id: m for m in mat_result.scalars().all()}
 
-    updated = []
-    library_entries: list[tuple[str, str, str, float]] = []  # (norm_name, supplier_name, unit, price)
+    updated: list[PricelistMatch] = []
+    library_entries: list[tuple[str, str, str, float, str]] = []
 
     for upd in updates:
         match = matches_map.get(str(upd["id"]))
@@ -352,26 +566,35 @@ async def update_matches(
             raise HTTPException(
                 status_code=404, detail=f"Match {upd['id']} not found"
             )
-        if upd.get("supplier_price") is not None:
-            match.supplier_price = upd["supplier_price"]
-        if upd.get("status") is not None:
-            match.status = upd["status"]
+
+        clear_price = bool(upd.get("clear_price", False))
+        new_status = upd.get("status")
+        new_price = upd.get("supplier_price")
+
+        if clear_price or (new_status == "rejected" and new_price is None):
+            match.supplier_price = None
+        elif new_price is not None:
+            match.supplier_price = new_price
+
+        if new_status is not None:
+            match.status = new_status
+
         match.updated_at = datetime.now(timezone.utc)
         updated.append(match)
 
-        # Collect accepted matches for library sync
-        if match.status == "accepted" and match.supplier_price is not None:
+        # Sync both accepted and manual matches with a valid price into user's supplier library
+        if match.status in ("accepted", "manual") and match.supplier_price is not None:
             mat = materials_by_id.get(match.material_id)
             if mat:
                 library_entries.append((
                     _normalize_material_name(mat.name),
-                    match.supplier_name or "",
+                    match.supplier_name or mat.name,
                     mat.unit or "",
                     float(match.supplier_price),
+                    "manual" if match.status == "manual" else "pricelist",
                 ))
 
-    # Upsert accepted prices into user's supplier library
-    for norm_name, supplier_name, unit, price in library_entries:
+    for norm_name, supplier_name, unit, price, source in library_entries:
         existing = await db.execute(
             select(SupplierPriceLibrary).where(
                 SupplierPriceLibrary.user_id == user_id,
@@ -383,6 +606,7 @@ async def update_matches(
         if lib_entry:
             lib_entry.supplier_name = supplier_name
             lib_entry.price = price
+            lib_entry.source = source
             lib_entry.updated_at = datetime.now(timezone.utc)
         else:
             db.add(SupplierPriceLibrary(
@@ -391,8 +615,26 @@ async def update_matches(
                 supplier_name=supplier_name,
                 unit=unit,
                 price=price,
-                source="pricelist",
+                source=source,
             ))
 
     await db.commit()
-    return [PricelistMatchOut.model_validate(m) for m in updated]
+
+    out: list[PricelistMatchOut] = []
+    for m in updated:
+        mat = materials_by_id.get(m.material_id)
+        out.append(
+            PricelistMatchOut(
+                id=m.id,
+                material_id=m.material_id,
+                material_name=mat.name if mat else "",
+                material_unit=(mat.unit or "") if mat else "",
+                supplier_name=m.supplier_name,
+                supplier_price=float(m.supplier_price) if m.supplier_price is not None else None,
+                confidence=float(m.confidence) if m.confidence is not None else None,
+                status=m.status,
+                unit_mismatch=bool(m.unit_mismatch),
+                updated_at=m.updated_at,
+            )
+        )
+    return out

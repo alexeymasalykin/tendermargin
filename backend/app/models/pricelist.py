@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import String, Text, DateTime, ForeignKey, Numeric, func, CheckConstraint, JSON, UniqueConstraint
+from sqlalchemy import Boolean, Integer, String, Text, DateTime, ForeignKey, Numeric, func, CheckConstraint, JSON, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
 
@@ -36,6 +36,7 @@ class PricelistMatch(Base):
     supplier_price: Mapped[Optional[Decimal]] = mapped_column(Numeric(15, 2), nullable=True)
     confidence: Mapped[Decimal] = mapped_column(Numeric(3, 2), default=0)  # 0.00 to 1.00
     status: Mapped[str] = mapped_column(String(20), default="pending")
+    unit_mismatch: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     project: Mapped["Project"] = relationship(back_populates="pricelist_matches")  # type: ignore[name-defined]
@@ -56,4 +57,22 @@ class SupplierPriceLibrary(Base):
     unit: Mapped[str] = mapped_column(String(50), default="")
     price: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
     source: Mapped[str] = mapped_column(String(255), default="")  # e.g. "pricelist: filename.xlsx" or "manual"
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class MappingTask(Base):
+    """Persistent state for asynchronous AI mapping tasks (supplier & contractor)."""
+    __tablename__ = "mapping_tasks"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    task_type: Mapped[str] = mapped_column(String(20), default="supplier", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="running", nullable=False)
+    progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    matches_json: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

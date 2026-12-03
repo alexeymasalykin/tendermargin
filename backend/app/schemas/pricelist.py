@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -13,11 +13,20 @@ class PricelistUploadResult(BaseModel):
 
 
 class PricelistStructure(BaseModel):
+    header_row: int = Field(0, ge=0)
+    name_col: int = Field(0, ge=0)
+    price_col: int = Field(1, ge=0)
+    unit_col: Optional[int] = Field(None, ge=0)
+    vat_included: bool = True
+    vat_rate: float = Field(20.0, ge=0, le=100)
+    preview_rows: List[List[str]] = Field(default_factory=list)
+
+    # Backward-compatible optional fields
     name_column: Optional[str] = None
     unit_column: Optional[str] = None
     price_column: Optional[str] = None
-    raw_columns: List[str] = []
-    extra: Dict[str, Any] = {}
+    raw_columns: List[str] = Field(default_factory=list)
+    extra: Dict[str, Any] = Field(default_factory=dict)
 
 
 class PricelistMapRequest(BaseModel):
@@ -34,13 +43,14 @@ class PricelistMatchPartial(BaseModel):
     supplier_price: Optional[float] = None
     confidence: Optional[float] = None
     status: str = "pending"
+    unit_mismatch: bool = False
 
 
 class PricelistMapStatus(BaseModel):
     status: str   # "running" | "completed" | "failed"
     progress: int
     total: int
-    matches: List[PricelistMatchPartial] = []
+    matches: List[PricelistMatchPartial] = Field(default_factory=list)
     error: Optional[str] = None
 
 
@@ -48,10 +58,12 @@ class PricelistMatchOut(BaseModel):
     id: uuid.UUID
     material_id: uuid.UUID
     material_name: str = ""
+    material_unit: str = ""
     supplier_name: Optional[str] = None
     supplier_price: Optional[float] = None
     confidence: Optional[float] = None
     status: str
+    unit_mismatch: bool = False
     updated_at: datetime
 
     model_config = {"from_attributes": True}
@@ -60,7 +72,8 @@ class PricelistMatchOut(BaseModel):
 class PricelistMatchUpdate(BaseModel):
     id: uuid.UUID
     supplier_price: Optional[float] = Field(None, ge=0)
-    status: Optional[str] = None
+    status: Optional[Literal["pending", "accepted", "manual", "rejected"]] = None
+    clear_price: bool = False
 
 
 class PricelistMatchBatchUpdate(BaseModel):

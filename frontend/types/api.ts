@@ -70,14 +70,31 @@ export interface ContractorPrice {
   total: number | null
 }
 
+export interface PricelistStructure {
+  header_row: number
+  name_col: number
+  price_col: number
+  unit_col: number | null
+  vat_included: boolean
+  vat_rate: number
+  preview_rows?: string[][]
+  name_column?: string | null
+  unit_column?: string | null
+  price_column?: string | null
+  raw_columns?: string[]
+  extra?: Record<string, unknown>
+}
+
 export interface PricelistMatch {
   id: string
   material_id: string
   material_name: string
+  material_unit?: string
   supplier_name: string | null
   supplier_price: number | null
   confidence: number | null
-  status: "pending" | "accepted" | "rejected"
+  status: "pending" | "accepted" | "manual" | "rejected"
+  unit_mismatch?: boolean
 }
 
 export interface MarginItem {

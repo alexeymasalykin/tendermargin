@@ -1,31 +1,48 @@
 import { request } from "./client"
-import type { PricelistMatch } from "@/types/api"
+import type { PricelistMatch, PricelistStructure } from "@/types/api"
 
 export const pricelist = {
   upload: (projectId: string, file: File) => {
     const fd = new FormData()
     fd.append("file", file)
-    return request(`/projects/${projectId}/pricelist/upload`, { method: "POST", headers: {}, body: fd })
+    return request<{ upload_id: string; filename: string }>(
+      `/projects/${encodeURIComponent(projectId)}/pricelist/upload`,
+      { method: "POST", headers: {}, body: fd }
+    )
   },
   detectStructure: (projectId: string) =>
-    request(`/projects/${projectId}/pricelist/detect-structure`, { method: "POST" }),
-  map: (projectId: string, structure: object) =>
-    request<{ task_id: string }>(`/projects/${projectId}/pricelist/map`, {
-      method: "POST",
-      body: JSON.stringify({ structure }),
-    }),
-  mapStatus: (projectId: string, task_id: string) =>
+    request<PricelistStructure>(
+      `/projects/${encodeURIComponent(projectId)}/pricelist/detect-structure`,
+      { method: "POST" }
+    ),
+  map: (projectId: string, structure: PricelistStructure) =>
+    request<{ task_id: string }>(
+      `/projects/${encodeURIComponent(projectId)}/pricelist/map`,
+      {
+        method: "POST",
+        body: JSON.stringify({ structure }),
+      }
+    ),
+  mapStatus: (projectId: string, taskId: string) =>
     request<{ status: string; progress: number; total: number; matches: unknown[]; error?: string }>(
-      `/projects/${projectId}/pricelist/map/status?task_id=${task_id}`
+      `/projects/${encodeURIComponent(projectId)}/pricelist/map/status?task_id=${encodeURIComponent(taskId)}`
     ),
   matches: (projectId: string) =>
-    request<PricelistMatch[]>(`/projects/${projectId}/pricelist/matches`),
+    request<PricelistMatch[]>(`/projects/${encodeURIComponent(projectId)}/pricelist/matches`),
   updateMatches: (
     projectId: string,
-    updates: { id: string; supplier_price?: number; status?: string }[]
+    updates: {
+      id: string
+      supplier_price?: number
+      status?: "pending" | "accepted" | "manual" | "rejected"
+      clear_price?: boolean
+    }[]
   ) =>
-    request<PricelistMatch[]>(`/projects/${projectId}/pricelist/matches`, {
-      method: "PUT",
-      body: JSON.stringify({ updates }),
-    }),
+    request<PricelistMatch[]>(
+      `/projects/${encodeURIComponent(projectId)}/pricelist/matches`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ updates }),
+      }
+    ),
 }
