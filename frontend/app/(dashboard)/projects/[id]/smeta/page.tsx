@@ -3,8 +3,9 @@ import Link from "next/link"
 import { redirect } from "next/navigation"
 import { SmetaUpload } from "@/components/smeta/SmetaUpload"
 import { SmetaTable } from "@/components/smeta/SmetaTable"
+import { SmetaAnomaliesBanner } from "@/components/smeta/SmetaAnomaliesBanner"
 import { INTERNAL_API_URL } from "@/lib/api/server"
-import type { SmetaItem, SmetaParseStatus } from "@/types/api"
+import type { SmetaAnomaliesResponse, SmetaItem, SmetaParseStatus } from "@/types/api"
 
 const PAGE_SIZE = 500
 
@@ -35,6 +36,18 @@ async function getSmetaStatus(projectId: string): Promise<SmetaParseStatus | nul
   return res.json()
 }
 
+async function getSmetaAnomalies(projectId: string): Promise<SmetaAnomaliesResponse | null> {
+  const cookieStore = await cookies()
+  const token = cookieStore.get("access_token")
+  const safeId = encodeURIComponent(projectId)
+  const res = await fetch(
+    `${INTERNAL_API_URL}/api/v1/projects/${safeId}/smeta/anomalies`,
+    { headers: { Cookie: `access_token=${token?.value}` }, cache: "no-store" }
+  )
+  if (!res.ok) return null
+  return res.json()
+}
+
 export default async function SmetaPage({
   params,
   searchParams,
@@ -47,9 +60,10 @@ export default async function SmetaPage({
   const parsedPage = Number.parseInt(sp.page ?? "1", 10)
   const currentPage = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1
 
-  const [{ items, total, pages }, parseStatus] = await Promise.all([
+  const [{ items, total, pages }, parseStatus, anomalies] = await Promise.all([
     getSmetaItems(id, currentPage),
     getSmetaStatus(id),
+    getSmetaAnomalies(id),
   ])
 
   if (total > 0 && pages > 0 && currentPage > pages) {
@@ -75,6 +89,7 @@ export default async function SmetaPage({
         />
       ) : (
         <div className="space-y-4">
+          <SmetaAnomaliesBanner data={anomalies} />
           <SmetaTable items={items} />
           {pages > 1 && (
             <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">

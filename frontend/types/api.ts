@@ -55,6 +55,26 @@ export interface SmetaItem {
   section: string
 }
 
+export interface SmetaAnomaly {
+  item_id: string
+  item_number: number
+  item_name: string
+  unit: string
+  quantity: number
+  total_price: number
+  kind: string
+  severity: "high" | "medium"
+  title: string
+  detail: string
+}
+
+export interface SmetaAnomaliesResponse {
+  total: number
+  high: number
+  medium: number
+  anomalies: SmetaAnomaly[]
+}
+
 export interface Material {
   id: string
   name: string

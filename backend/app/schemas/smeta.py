@@ -42,3 +42,23 @@ class SmetaItemsPage(BaseModel):
     page: int
     page_size: int
     pages: int
+
+
+class SmetaAnomalyOut(BaseModel):
+    item_id: str
+    item_number: int
+    item_name: str
+    unit: str
+    quantity: float
+    total_price: float
+    kind: str
+    severity: str  # "high" | "medium"
+    title: str
+    detail: str
+
+
+class SmetaAnomaliesResponse(BaseModel):
+    total: int
+    high: int
+    medium: int
+    anomalies: List[SmetaAnomalyOut]

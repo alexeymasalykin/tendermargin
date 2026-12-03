@@ -12,7 +12,14 @@ from app.database import get_db
 from app.deps import get_current_user
 from app.models.smeta import SmetaItem
 from app.models.user import User
-from app.schemas.smeta import SmetaItemOut, SmetaItemsPage, SmetaParseStatusOut, SmetaUploadResult
+from app.schemas.smeta import (
+    SmetaAnomaliesResponse,
+    SmetaAnomalyOut,
+    SmetaItemOut,
+    SmetaItemsPage,
+    SmetaParseStatusOut,
+    SmetaUploadResult,
+)
 from app.services.project_service import get_project_or_404
 from app.services.smeta_service import (
     get_smeta_status,
@@ -101,4 +108,59 @@ async def get_smeta_items(
         page=page,
         page_size=page_size,
         pages=math.ceil(total / page_size) if total else 0,
+    )
+
+
+@router.get("/projects/{project_id}/smeta/anomalies", response_model=SmetaAnomaliesResponse)
+async def get_smeta_anomalies(
+    project_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SmetaAnomaliesResponse:
+    from core.smeta_anomalies import AnomalyItemInput, detect_smeta_anomalies, summarize_anomalies
+
+    await get_project_or_404(project_id, current_user.id, db)
+
+    res = await db.execute(
+        select(SmetaItem)
+        .where(SmetaItem.project_id == project_id)
+        .order_by(SmetaItem.number)
+    )
+    items = res.scalars().all()
+    inputs = [
+        AnomalyItemInput(
+            item_id=str(i.id),
+            number=i.number,
+            code=i.code or "",
+            name=i.name,
+            unit=i.unit or "",
+            quantity=float(i.quantity),
+            unit_price=float(i.unit_price),
+            total_price=float(i.total_price),
+            item_type=i.item_type or "unknown",
+            section=i.section or "",
+        )
+        for i in items
+    ]
+    found = detect_smeta_anomalies(inputs)
+    summary = summarize_anomalies(found)
+    return SmetaAnomaliesResponse(
+        total=summary["total"],
+        high=summary["high"],
+        medium=summary["medium"],
+        anomalies=[
+            SmetaAnomalyOut(
+                item_id=a.item_id,
+                item_number=a.item_number,
+                item_name=a.item_name,
+                unit=a.unit,
+                quantity=a.quantity,
+                total_price=a.total_price,
+                kind=a.kind,
+                severity=a.severity,
+                title=a.title,
+                detail=a.detail,
+            )
+            for a in found
+        ],
     )
