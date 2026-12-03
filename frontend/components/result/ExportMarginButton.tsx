@@ -30,9 +30,14 @@ export function ExportMarginButton({ projectId }: { projectId: string }) {
   }
 
   return (
-    <Button variant="outline" size="sm" onClick={handleExport} disabled={loading}>
+    <Button
+      size="sm"
+      onClick={handleExport}
+      disabled={loading}
+      className="h-9 px-4 rounded-md bg-primary text-primary-foreground hover:bg-[#0F3F22] font-medium shadow-none"
+    >
       {loading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Download className="w-4 h-4 mr-2" />}
-      Экспорт Excel
+      Экспорт в Excel
     </Button>
   )
 }

@@ -1,6 +1,5 @@
 import { cookies } from "next/headers"
-import { Sidebar } from "@/components/layout/Sidebar"
-import { ProjectMobileNav } from "@/components/layout/ProjectMobileNav"
+import { ProjectHeaderBar } from "@/components/layout/ProjectHeaderBar"
 import type { ProjectDetail } from "@/types/api"
 import { INTERNAL_API_URL } from "@/lib/api/server"
 
@@ -30,28 +29,26 @@ export default async function ProjectLayout({
   const marginAvailable = p.pricelist.status !== "not_started" || p.contractor.status !== "not_started"
 
   const steps = [
-    { label: "Обзор", href: `/projects/${id}`, icon: "BarChart2" as const, status: "completed" as const },
-    { label: "Смета", href: `/projects/${id}/smeta`, icon: "FileText" as const, status: p.smeta.status },
-    { label: "Материалы", href: `/projects/${id}/materials`, icon: "Package" as const, status: p.materials.status },
-    { label: "Расценки", href: `/projects/${id}/contractor`, icon: "Wrench" as const, status: p.contractor.status },
-    { label: "Прайсы", href: `/projects/${id}/pricelist`, icon: "ShoppingCart" as const, status: p.pricelist.status },
+    { number: 1, label: "Смета", href: `/projects/${id}/smeta`, status: p.smeta.status },
+    { number: 2, label: "Материалы", href: `/projects/${id}/materials`, status: p.materials.status },
+    { number: 3, label: "Подрядчик", href: `/projects/${id}/contractor`, status: p.contractor.status },
+    { number: 4, label: "Прайсы", href: `/projects/${id}/pricelist`, status: p.pricelist.status },
     {
+      number: 5,
       label: "Результат",
       href: `/projects/${id}/result`,
-      icon: "BarChart2" as const,
-      status: marginAvailable ? (p.margin.available ? "completed" as const : "in_progress" as const) : "locked" as "locked",
+      status: marginAvailable
+        ? (p.margin.available ? "completed" as const : "in_progress" as const)
+        : "locked" as const,
     },
   ]
 
   return (
-    <div className="flex flex-col md:flex-row flex-1 -m-4 sm:-m-6">
-      {/* Mobile horizontal tabs */}
-      <ProjectMobileNav steps={steps} />
-      {/* Desktop sidebar */}
-      <Sidebar projectId={id} projectSteps={steps} />
-      <main id="main-content" className="flex-1 p-4 sm:p-6 overflow-auto">
+    <div className="flex flex-col flex-1 -m-4 sm:-m-6">
+      <ProjectHeaderBar projectId={id} projectName={project.name} steps={steps} />
+      <div className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5">
         {children}
-      </main>
+      </div>
     </div>
   )
 }

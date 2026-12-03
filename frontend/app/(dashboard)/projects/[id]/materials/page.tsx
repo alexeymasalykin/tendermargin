@@ -1,5 +1,4 @@
 import { cookies } from "next/headers"
-import { Breadcrumbs } from "@/components/layout/Breadcrumbs"
 import { MaterialsTable } from "@/components/materials/MaterialsTable"
 import type { Material } from "@/types/api"
 import { INTERNAL_API_URL } from "@/lib/api/server"
@@ -21,25 +20,22 @@ export default async function MaterialsPage({ params }: { params: Promise<{ id: 
   const filled = materials.filter(m => m.supplier_price != null).length
 
   return (
-    <div>
-      <Breadcrumbs crumbs={[
-        { label: "Проекты", href: "/dashboard" },
-        { label: "Обзор", href: `/projects/${id}` },
-        { label: "Материалы" },
-      ]} />
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-xl font-semibold">Материалы</h1>
-          {materials.length > 0 && (
-            <p className="text-sm text-muted-foreground mt-0.5">
-              Цены: {filled}/{materials.length} заполнено
-            </p>
-          )}
-        </div>
+    <div className="space-y-4">
+      <div className="flex items-baseline justify-between gap-4">
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">Материалы</h1>
+        {materials.length > 0 && (
+          <p className="text-xs font-mono tabular-nums text-muted-foreground">
+            Цены: {filled} / {materials.length} заполнено
+          </p>
+        )}
       </div>
 
       {materials.length === 0 ? (
-        <p className="text-muted-foreground text-sm">Загрузите смету для формирования ведомости материалов</p>
+        <div className="rounded-lg border border-border bg-surface p-8 text-center">
+          <p className="text-muted-foreground text-sm">
+            Загрузите смету для формирования ведомости материалов.
+          </p>
+        </div>
       ) : (
         <MaterialsTable data={materials} projectId={id} />
       )}

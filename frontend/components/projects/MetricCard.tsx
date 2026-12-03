@@ -1,4 +1,3 @@
-import { Card, CardContent } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
 
 interface MetricCardProps {
@@ -10,24 +9,22 @@ interface MetricCardProps {
 
 export function MetricCard({ label, value, sub, highlight }: MetricCardProps) {
   return (
-    <Card
+    <div
       className={cn(
-        "transition-colors duration-200 shadow-card",
-        highlight
-          ? "border-primary/30 bg-gradient-to-br from-primary/5 to-primary/10"
-          : "border-border/60"
+        "rounded-lg border bg-surface px-4 py-3.5",
+        highlight ? "border-primary/40" : "border-border"
       )}
     >
-      <CardContent className="pt-4 pb-4">
-        <p className="text-[11px] font-medium text-muted-foreground uppercase tracking-widest">{label}</p>
-        <p className={cn(
-          "text-2xl font-bold font-mono mt-1.5 tracking-tight",
+      <p className="text-xs font-medium text-muted-foreground">{label}</p>
+      <p
+        className={cn(
+          "text-2xl font-bold font-mono tabular-nums mt-1.5 tracking-tight",
           highlight ? "text-primary" : "text-foreground"
-        )}>
-          {value}
-        </p>
-        {sub && <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>}
-      </CardContent>
-    </Card>
+        )}
+      >
+        {value}
+      </p>
+      {sub && <p className="text-xs text-muted-foreground mt-0.5">{sub}</p>}
+    </div>
   )
 }

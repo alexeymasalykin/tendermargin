@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@300;400;500;600;700&display=swap');
-
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -10,7 +8,9 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-surface: var(--surface);
+  --color-surface-subtle: var(--surface-subtle);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
   --color-ring: var(--ring);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
@@ -42,112 +42,144 @@
   --color-chart-3: var(--chart-3);
   --color-chart-2: var(--chart-2);
   --color-chart-1: var(--chart-1);
-  --font-sans: "Fira Sans", sans-serif;
-  --font-mono: "Fira Code", monospace;
+  --font-sans: var(--font-golos-text), "Golos Text", system-ui, sans-serif;
+  --font-mono: var(--font-ibm-plex-mono), "IBM Plex Mono", monospace;
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  --radius-xl: 8px;
+  --radius-2xl: 8px;
+  --radius-3xl: 8px;
+  --radius-4xl: 8px;
 }
 
 :root {
-  /* Brand colors */
-  --primary: #2563EB;
+  /* TenderMargin — Warm Swiss-Ledger Precision Palette (DESIGN.md) */
+  --primary: #14532D;
   --primary-foreground: #FFFFFF;
-  --secondary: #3B82F6;
-  --secondary-foreground: #FFFFFF;
-  --accent: #EA580C;
+  --secondary: #ECEAE4;
+  --secondary-foreground: #18181B;
+  --accent: #14532D;
   --accent-foreground: #FFFFFF;
-  --background: #F8FAFC;
+  --background: #F7F6F2;
   --surface: #FFFFFF;
-  --foreground: #1E293B;
-  --muted: #F1F5F9;
-  --muted-foreground: #64748B;
-  --border: #E2E8F0;
-  --input: #E2E8F0;
-  --ring: #2563EB;
-  --success: #16A34A;
-  --warning: #EAB308;
-  --destructive: #DC2626;
+  --surface-subtle: #FAF9F6;
+  --foreground: #18181B;
+  --muted: #ECEAE4;
+  --muted-foreground: #6B6A65;
+  --border: #E4E2DC;
+  --border-strong: #D1CEC5;
+  --input: #D1CEC5;
+  --ring: #14532D;
+  --success: #15803D;
+  --warning: #B45309;
+  --destructive: #B91C1C;
   --destructive-foreground: #FFFFFF;
 
   /* Card / popover */
   --card: #FFFFFF;
-  --card-foreground: #1E293B;
+  --card-foreground: #18181B;
   --popover: #FFFFFF;
-  --popover-foreground: #1E293B;
+  --popover-foreground: #18181B;
 
   /* Radius */
-  --radius: 0.625rem;
+  --radius: 0.5rem;
 
-  /* Shadows */
-  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.07), 0 1px 2px -1px rgb(0 0 0 / 0.07);
-  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.08), 0 2px 4px -2px rgb(0 0 0 / 0.06);
-  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.08), 0 4px 6px -4px rgb(0 0 0 / 0.05);
+  /* Flat elevation: only popovers/dialogs use soft shadow */
+  --shadow-sm: none;
+  --shadow-md: none;
+  --shadow-lg: 0 8px 24px -4px rgb(24 24 27 / 0.08);
 
   /* Charts */
-  --chart-1: oklch(0.809 0.105 251.813);
-  --chart-2: oklch(0.623 0.214 259.815);
-  --chart-3: oklch(0.546 0.245 262.881);
-  --chart-4: oklch(0.488 0.243 264.376);
-  --chart-5: oklch(0.424 0.199 265.638);
+  --chart-1: #14532D;
+  --chart-2: #15803D;
+  --chart-3: #B45309;
+  --chart-4: #B91C1C;
+  --chart-5: #1C1F24;
 
   /* Sidebar */
-  --sidebar: #FFFFFF;
-  --sidebar-foreground: #1E293B;
-  --sidebar-primary: #2563EB;
+  --sidebar: #FAF9F6;
+  --sidebar-foreground: #18181B;
+  --sidebar-primary: #14532D;
   --sidebar-primary-foreground: #FFFFFF;
-  --sidebar-accent: #F1F5F9;
-  --sidebar-accent-foreground: #1E293B;
-  --sidebar-border: #E2E8F0;
-  --sidebar-ring: #2563EB;
+  --sidebar-accent: #ECEAE4;
+  --sidebar-accent-foreground: #18181B;
+  --sidebar-border: #E4E2DC;
+  --sidebar-ring: #14532D;
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --surface: oklch(0.205 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --background: #111214;
+  --foreground: #F4F4F5;
+  --surface: #18191D;
+  --surface-subtle: #141518;
+  --card: #18191D;
+  --card-foreground: #F4F4F5;
+  --popover: #18191D;
+  --popover-foreground: #F4F4F5;
+  --primary: #34D399;
+  --primary-foreground: #111214;
+  --secondary: #26282E;
+  --secondary-foreground: #F4F4F5;
+  --muted: #26282E;
+  --muted-foreground: #8E929B;
+  --accent: #D97706;
+  --accent-foreground: #111214;
+  --destructive: #F87171;
+  --destructive-foreground: #111214;
+  --success: #34D399;
+  --warning: #F59E0B;
+  --border: #26282E;
+  --border-strong: #363942;
+  --input: #363942;
+  --ring: #34D399;
+  --sidebar: #141518;
+  --sidebar-foreground: #F4F4F5;
+  --sidebar-primary: #34D399;
+  --sidebar-primary-foreground: #111214;
+  --sidebar-accent: #26282E;
+  --sidebar-accent-foreground: #F4F4F5;
+  --sidebar-border: #26282E;
+  --sidebar-ring: #34D399;
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
-  html { scroll-behavior: smooth; }
-  body { @apply bg-background text-foreground font-sans antialiased; }
+  html {
+    scroll-behavior: smooth;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+  ::selection {
+    background-color: rgb(20 83 45 / 0.16);
+    color: #18181B;
+  }
   .font-mono {
-    font-family: "Fira Code", monospace;
+    font-family: var(--font-ibm-plex-mono), "IBM Plex Mono", monospace;
+    font-variant-numeric: tabular-nums;
   }
 }
 
-/* #2 Reduced motion */
+/* Subtle architectural scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #D1CEC5;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #B8B4A8;
+}
+
+/* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -157,22 +189,22 @@
   }
 }
 
-/* #3 Focus-visible for keyboard nav */
+/* Focus-visible for keyboard nav */
 @layer base {
   :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
-    border-radius: var(--radius);
+    border-radius: 4px;
   }
 }
 
-/* #6 Shadow utility classes */
+/* Flat utility overrides for backwards compatibility */
 @layer utilities {
   .shadow-card {
-    box-shadow: var(--shadow-sm);
+    box-shadow: none;
   }
   .shadow-card-hover {
-    box-shadow: var(--shadow-md);
+    box-shadow: none;
   }
   .shadow-elevated {
     box-shadow: var(--shadow-lg);

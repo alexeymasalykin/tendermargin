@@ -1,7 +1,6 @@
 import { cookies } from "next/headers"
 import { ProjectCard } from "@/components/projects/ProjectCard"
 import { CreateProjectDialog } from "@/components/projects/CreateProjectDialog"
-import { FolderOpen } from "lucide-react"
 import { INTERNAL_API_URL } from "@/lib/api/server"
 
 async function getProjects() {
@@ -18,13 +17,13 @@ async function getProjects() {
 export default async function DashboardPage() {
   const projects = await getProjects()
   return (
-    <div>
-      <div className="flex items-center justify-between mb-8">
+    <div className="max-w-[1280px] mx-auto">
+      <div className="flex items-center justify-between gap-4 pb-5 mb-6 border-b border-border">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Проекты</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">Проекты</h1>
           {projects.length > 0 && (
-            <p className="text-sm text-muted-foreground mt-0.5">
-              {projects.length} {projects.length === 1 ? "проект" : projects.length < 5 ? "проекта" : "проектов"}
+            <p className="text-xs text-muted-foreground mt-0.5 font-mono tabular-nums">
+              {projects.length} {projects.length === 1 ? "тендер" : projects.length < 5 ? "тендера" : "тендеров"}
             </p>
           )}
         </div>
@@ -32,13 +31,10 @@ export default async function DashboardPage() {
       </div>
 
       {projects.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-20 text-center">
-          <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center mb-4">
-            <FolderOpen className="w-7 h-7 text-primary" />
-          </div>
-          <h2 className="text-base font-semibold text-foreground mb-1">Нет проектов</h2>
-          <p className="text-sm text-muted-foreground mb-6 max-w-xs">
-            Создайте первый проект, чтобы начать расчёт маржи строительного тендера
+        <div className="rounded-lg border border-border bg-surface px-6 py-14 text-center max-w-md mx-auto mt-10">
+          <h2 className="text-base font-semibold text-foreground mb-1.5">Нет расчётов</h2>
+          <p className="text-sm text-muted-foreground mb-5 leading-relaxed">
+            Создайте первый проект и загрузите смету ГРАНД-Смета, чтобы рассчитать маржу тендера.
           </p>
           <CreateProjectDialog />
         </div>

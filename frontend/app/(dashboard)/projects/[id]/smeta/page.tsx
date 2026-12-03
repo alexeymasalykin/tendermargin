@@ -3,7 +3,6 @@ import Link from "next/link"
 import { redirect } from "next/navigation"
 import { SmetaUpload } from "@/components/smeta/SmetaUpload"
 import { SmetaTable } from "@/components/smeta/SmetaTable"
-import { Breadcrumbs } from "@/components/layout/Breadcrumbs"
 import { INTERNAL_API_URL } from "@/lib/api/server"
 import type { SmetaItem, SmetaParseStatus } from "@/types/api"
 
@@ -58,17 +57,14 @@ export default async function SmetaPage({
   }
 
   return (
-    <div>
-      <Breadcrumbs
-        crumbs={[
-          { label: "Проекты", href: "/dashboard" },
-          { label: "Обзор", href: `/projects/${id}` },
-          { label: "Смета" },
-        ]}
-      />
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-xl font-semibold">Смета</h1>
-        {total > 0 && <span className="text-sm text-muted-foreground">{total} позиций</span>}
+    <div className="space-y-4">
+      <div className="flex items-baseline justify-between gap-4">
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">Смета</h1>
+        {total > 0 && (
+          <span className="text-xs font-mono tabular-nums text-muted-foreground">
+            {total} позиций
+          </span>
+        )}
       </div>
 
       {total === 0 ? (
@@ -81,15 +77,15 @@ export default async function SmetaPage({
         <div className="space-y-4">
           <SmetaTable items={items} />
           {pages > 1 && (
-            <div className="flex items-center justify-between text-sm text-muted-foreground pt-2">
-              <span>
+            <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">
+              <span className="font-mono tabular-nums">
                 Страница {currentPage} из {pages} (всего {total} позиций)
               </span>
               <div className="flex gap-2">
                 {currentPage > 1 && (
                   <Link
                     href={`/projects/${id}/smeta?page=${currentPage - 1}`}
-                    className="px-3 py-1.5 border rounded-md hover:bg-muted"
+                    className="px-3 py-1.5 border border-border-strong bg-surface rounded-md text-foreground hover:bg-surface-subtle transition-colors"
                   >
                     Предыдущая
                   </Link>
@@ -97,7 +93,7 @@ export default async function SmetaPage({
                 {currentPage < pages && (
                   <Link
                     href={`/projects/${id}/smeta?page=${currentPage + 1}`}
-                    className="px-3 py-1.5 border rounded-md hover:bg-muted"
+                    className="px-3 py-1.5 border border-border-strong bg-surface rounded-md text-foreground hover:bg-surface-subtle transition-colors"
                   >
                     Следующая
                   </Link>
@@ -106,12 +102,12 @@ export default async function SmetaPage({
             </div>
           )}
           <details className="text-sm">
-            <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
+            <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground transition-colors">
               Загрузить новую смету
             </summary>
-            <div className="mt-3 p-4 border border-warning/50 rounded-lg bg-warning/5">
-              <p className="text-sm text-warning mb-3">
-                Загрузка новой сметы удалит все текущие данные: расценки, прайсы, результат.
+            <div className="mt-3 p-4 border border-warning/40 rounded-lg bg-surface">
+              <p className="text-xs text-warning mb-3 font-medium">
+                Загрузка новой сметы удалит текущие расценки, прайсы и расчёт маржи.
               </p>
               <SmetaUpload projectId={id} />
             </div>

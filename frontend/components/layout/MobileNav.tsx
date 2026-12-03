@@ -20,10 +20,10 @@ interface NavItem {
 }
 
 const STATUS_DOT: Record<string, string> = {
-  not_started: "bg-slate-300",
+  not_started: "bg-border-strong",
   in_progress: "bg-warning",
   completed: "bg-success",
-  locked: "bg-slate-200",
+  locked: "bg-border",
 }
 
 export function MobileNav({ items }: { items?: NavItem[] }) {
@@ -40,21 +40,19 @@ export function MobileNav({ items }: { items?: NavItem[] }) {
       <Button
         variant="ghost"
         size="sm"
-        className="md:hidden"
+        className="md:hidden h-8 w-8 p-0"
         onClick={() => setOpen(true)}
         aria-label="Открыть меню"
       >
-        <Menu className="w-5 h-5" />
+        <Menu className="w-4 h-4" />
       </Button>
 
       {open && (
         <>
-          {/* Backdrop */}
           <div
-            className="fixed inset-0 bg-black/20 backdrop-blur-sm z-50 md:hidden"
+            className="fixed inset-0 bg-black/25 z-50 md:hidden"
             onClick={() => setOpen(false)}
           />
-          {/* Drawer */}
           <nav className="fixed top-0 left-0 bottom-0 w-64 bg-surface border-r border-border z-50 p-4 flex flex-col gap-1 md:hidden shadow-elevated">
             <div className="flex items-center justify-between mb-4">
               <span className="font-semibold text-sm text-foreground">Меню</span>
@@ -74,17 +72,17 @@ export function MobileNav({ items }: { items?: NavItem[] }) {
                   href={isLocked ? "#" : item.href}
                   onClick={() => setOpen(false)}
                   className={cn(
-                    "flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-colors",
+                    "flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors",
                     active
-                      ? "bg-primary/10 text-primary font-semibold"
-                      : "text-slate-600 hover:bg-slate-50",
+                      ? "bg-muted text-primary font-medium"
+                      : "text-muted-foreground hover:bg-surface-subtle hover:text-foreground",
                     isLocked && "opacity-40 pointer-events-none"
                   )}
                 >
-                  <Icon className={cn("w-4 h-4", active ? "text-primary" : "text-slate-400")} />
+                  <Icon className={cn("w-4 h-4", active ? "text-primary" : "text-muted-foreground")} />
                   <span className="flex-1">{item.label}</span>
                   {item.status && (
-                    <span className={cn("w-2 h-2 rounded-full", STATUS_DOT[item.status] ?? "bg-slate-300")} />
+                    <span className={cn("w-1.5 h-1.5 rounded-full", STATUS_DOT[item.status] ?? "bg-border-strong")} />
                   )}
                 </Link>
               )

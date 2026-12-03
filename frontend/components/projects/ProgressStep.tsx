@@ -1,9 +1,10 @@
 import Link from "next/link"
-import { CheckCircle2, Circle, Clock, Lock, ChevronRight } from "lucide-react"
+import { Lock, ChevronRight } from "lucide-react"
 import { cn } from "@/lib/utils"
 import type { StepStatus } from "@/types/api"
 
 interface ProgressStepProps {
+  number?: number
   label: string
   href: string
   status: StepStatus | "locked"
@@ -11,60 +12,63 @@ interface ProgressStepProps {
   cta?: string
 }
 
-const ICON = {
-  completed: CheckCircle2,
-  in_progress: Clock,
-  not_started: Circle,
-  locked: Lock,
-}
-const BG = {
-  completed: "bg-success/10",
-  in_progress: "bg-warning/10",
-  not_started: "bg-muted",
-  locked: "bg-muted/50",
-}
-const ICON_COLOR = {
-  completed: "text-success",
-  in_progress: "text-warning",
-  not_started: "text-muted-foreground",
-  locked: "text-muted-foreground/40",
+const STATUS_DOT: Record<StepStatus | "locked", string> = {
+  completed: "bg-success",
+  in_progress: "bg-warning",
+  not_started: "bg-border-strong",
+  locked: "bg-border",
 }
 
-export function ProgressStep({ label, href, status, detail, cta }: ProgressStepProps) {
-  const Icon = ICON[status]
+const STATUS_TEXT: Record<StepStatus | "locked", string> = {
+  completed: "Готово",
+  in_progress: "В работе",
+  not_started: "Не начато",
+  locked: "Недоступно",
+}
+
+export function ProgressStep({ number, label, href, status, detail, cta }: ProgressStepProps) {
   const locked = status === "locked"
-  const completed = status === "completed"
 
   const content = (
-    <div className={cn(
-      "flex items-center gap-4 p-4 rounded-xl border transition-colors duration-200",
-      locked
-        ? "border-border/50 bg-muted/30 opacity-60"
-        : "border-border bg-surface hover:border-primary/30 shadow-card hover:shadow-card-hover",
-      completed && "border-success/20 bg-success/5",
-    )}>
-      <div className={cn("w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0", BG[status])}>
-        <Icon className={cn("w-5 h-5", ICON_COLOR[status])} />
-      </div>
+    <div
+      className={cn(
+        "flex items-center gap-4 px-4 py-3.5 transition-colors duration-150",
+        locked
+          ? "opacity-50 cursor-not-allowed"
+          : "hover:bg-surface-subtle cursor-pointer"
+      )}
+    >
+      {number != null && (
+        <span className="font-mono tabular-nums text-xs text-muted-foreground w-5 shrink-0">
+          0{number}
+        </span>
+      )}
       <div className="flex-1 min-w-0">
         <p className={cn("font-medium text-sm", locked ? "text-muted-foreground" : "text-foreground")}>
           {label}
         </p>
-        {detail && <p className="text-xs text-muted-foreground mt-0.5">{detail}</p>}
+        {detail && (
+          <p className="text-xs text-muted-foreground mt-0.5 font-mono tabular-nums">
+            {detail}
+          </p>
+        )}
       </div>
-      {!locked && (
-        <span className="flex items-center gap-0.5 text-sm text-primary font-medium shrink-0">
+      <span className="hidden sm:inline-flex items-center gap-2 text-xs text-muted-foreground shrink-0">
+        <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", STATUS_DOT[status])} />
+        <span>{STATUS_TEXT[status]}</span>
+      </span>
+      {!locked ? (
+        <span className="inline-flex items-center gap-1 text-xs font-medium text-primary shrink-0 ml-2">
           {cta ?? "Открыть"}
-          <ChevronRight className="w-4 h-4" />
+          <ChevronRight className="w-3.5 h-3.5" />
         </span>
-      )}
-      {locked && (
-        <Lock className="w-4 h-4 text-muted-foreground/40 shrink-0" />
+      ) : (
+        <Lock className="w-3.5 h-3.5 text-muted-foreground shrink-0 ml-2" />
       )}
     </div>
   )
 
   if (locked) return content
 
-  return <Link href={href}>{content}</Link>
+  return <Link href={href} className="block">{content}</Link>
 }
