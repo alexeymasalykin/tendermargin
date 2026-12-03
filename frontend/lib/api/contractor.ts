@@ -1,32 +1,60 @@
 import { request } from "./client"
-import type { ContractorPrice } from "@/types/api"
+import type { ContractorPrice, PricelistStructure } from "@/types/api"
+
+export interface ContractorMapMatchPartial {
+  material_name: string
+  supplier_name: string | null
+  supplier_price: number | null
+  confidence: number | null
+  status: string
+  unit_mismatch?: boolean
+}
 
 export const contractor = {
-  list: (projectId: string) => request<ContractorPrice[]>(`/projects/${projectId}/contractor-prices`),
+  list: (projectId: string) =>
+    request<ContractorPrice[]>(`/projects/${encodeURIComponent(projectId)}/contractor-prices`),
   batchUpdate: (projectId: string, prices: { smeta_item_id: string; price: number | null }[]) =>
-    request<ContractorPrice[]>(`/projects/${projectId}/contractor-prices`, {
+    request<ContractorPrice[]>(`/projects/${encodeURIComponent(projectId)}/contractor-prices`, {
       method: "PUT",
       body: JSON.stringify({ prices }),
     }),
   updateOne: (projectId: string, smeta_item_id: string, price: number | null) =>
-    request<ContractorPrice>(`/projects/${projectId}/contractor-prices/${smeta_item_id}`, {
-      method: "PUT",
-      body: JSON.stringify({ price }),
-    }),
+    request<ContractorPrice>(
+      `/projects/${encodeURIComponent(projectId)}/contractor-prices/${encodeURIComponent(smeta_item_id)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ price }),
+      }
+    ),
   uploadPricelist: (projectId: string, file: File) => {
     const fd = new FormData()
     fd.append("file", file)
-    return request(`/projects/${projectId}/contractor-pricelist/upload`, { method: "POST", headers: {}, body: fd })
+    return request<{ upload_id: string; filename: string }>(
+      `/projects/${encodeURIComponent(projectId)}/contractor-pricelist/upload`,
+      { method: "POST", headers: {}, body: fd }
+    )
   },
   detectStructure: (projectId: string) =>
-    request(`/projects/${projectId}/contractor-pricelist/detect`, { method: "POST" }),
-  mapPricelist: (projectId: string, structure: object) =>
-    request<{ task_id: string }>(`/projects/${projectId}/contractor-pricelist/map`, {
-      method: "POST",
-      body: JSON.stringify({ structure }),
-    }),
-  mapStatus: (projectId: string, task_id: string) =>
-    request<{ status: string; progress: number; total: number; matches: unknown[]; error?: string }>(
-      `/projects/${projectId}/contractor-pricelist/map/status?task_id=${task_id}`
+    request<PricelistStructure>(
+      `/projects/${encodeURIComponent(projectId)}/contractor-pricelist/detect`,
+      { method: "POST" }
+    ),
+  mapPricelist: (projectId: string, structure: PricelistStructure) =>
+    request<{ task_id: string }>(
+      `/projects/${encodeURIComponent(projectId)}/contractor-pricelist/map`,
+      {
+        method: "POST",
+        body: JSON.stringify({ structure }),
+      }
+    ),
+  mapStatus: (projectId: string, taskId: string) =>
+    request<{
+      status: string
+      progress: number
+      total: number
+      matches: ContractorMapMatchPartial[]
+      error?: string
+    }>(
+      `/projects/${encodeURIComponent(projectId)}/contractor-pricelist/map/status?task_id=${encodeURIComponent(taskId)}`
     ),
 }

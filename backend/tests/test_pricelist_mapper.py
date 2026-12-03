@@ -15,9 +15,11 @@ if _REPO_ROOT not in sys.path:
 from core.materials import MaterialRow
 from core.pricelist_mapper import (
     PricelistStructure,
+    WorkItem,
     check_unit_mismatch,
     detect_structure_heuristic,
     map_materials,
+    map_works,
     prefilter_candidates,
     read_pricelist_data,
 )
@@ -189,3 +191,40 @@ def test_map_materials_two_stage_batches_and_unit_mismatch() -> None:
     m2 = matches[2]
     assert m2.pricelist_index is None
     assert m2.confidence == 0.0
+
+
+def test_map_works_two_stage_and_unit_mismatch() -> None:
+    works = [
+        WorkItem(index=0, name="Штукатурка стен цементно-известковым раствором", unit="100 м²", quantity=1.5, code="ГЭСН15-02-016-01"),
+        WorkItem(index=1, name="Облицовка стен керамической плиткой", unit="м²", quantity=40.0, code="ГЭСН15-01-047-01"),
+    ]
+    pricelist_items = [
+        {"index": 0, "name": "Штукатурка стен по маякам", "unit": "м²", "price": 550.0},
+        {"index": 1, "name": "Укладка керамической плитки на стены", "unit": "кв.м", "price": 1200.0},
+    ]
+
+    response = json.dumps([
+        {"work_index": 0, "pricelist_index": 0, "confidence": 0.91, "reason": "Совпадает вид работ"},
+        {"work_index": 1, "pricelist_index": 1, "confidence": 0.93, "reason": "Совпадает плитка"},
+    ])
+    progress_calls: list[tuple[int, int]] = []
+
+    with (
+        patch("core.pricelist_mapper._get_client", return_value=MagicMock()),
+        patch("core.pricelist_mapper._chat", return_value=response) as mock_chat,
+    ):
+        matches = map_works(
+            works,
+            pricelist_items,
+            batch_size=10,
+            top_k=5,
+            progress_cb=lambda done, total: progress_calls.append((done, total)),
+        )
+
+    assert mock_chat.call_count == 1
+    assert progress_calls == [(2, 2)]
+    assert len(matches) == 2
+    assert matches[0].supplier_price == 550.0
+    assert matches[0].unit_mismatch is True  # 100 м² vs м²
+    assert matches[1].supplier_price == 1200.0
+    assert matches[1].unit_mismatch is False  # м² vs кв.м

@@ -1,6 +1,6 @@
 import { cookies } from "next/headers"
 import { ContractorTable } from "@/components/contractor/ContractorTable"
-import { Breadcrumbs } from "@/components/layout/Breadcrumbs"
+import { ContractorPricelistWizard } from "@/components/contractor/ContractorPricelistWizard"
 import { INTERNAL_API_URL } from "@/lib/api/server"
 
 async function getContractorPrices(projectId: string) {
@@ -19,23 +19,25 @@ export default async function ContractorPage({ params }: { params: Promise<{ id:
   const prices = await getContractorPrices(id)
 
   return (
-    <div>
-      <Breadcrumbs crumbs={[
-        { label: "Проекты", href: "/dashboard" },
-        { label: "Обзор", href: `/projects/${id}` },
-        { label: "Расценки подрядчика" },
-      ]} />
-      <div className="mb-6">
-        <h1 className="text-xl font-semibold">Расценки подрядчика</h1>
-        <p className="text-sm text-muted-foreground mt-1">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">Расценки подрядчика</h1>
+        <p className="text-xs text-muted-foreground">
           Введите цену за единицу — сохранение автоматическое
         </p>
       </div>
 
       {prices.length === 0 ? (
-        <p className="text-muted-foreground text-sm">Загрузите смету для заполнения расценок</p>
+        <div className="rounded-lg border border-border bg-surface p-8 text-center">
+          <p className="text-muted-foreground text-sm">
+            Загрузите смету для заполнения расценок подрядчика.
+          </p>
+        </div>
       ) : (
-        <ContractorTable projectId={id} initial={prices} />
+        <>
+          <ContractorPricelistWizard projectId={id} />
+          <ContractorTable projectId={id} initial={prices} />
+        </>
       )}
     </div>
   )

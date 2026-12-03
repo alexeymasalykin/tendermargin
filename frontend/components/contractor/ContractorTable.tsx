@@ -23,12 +23,16 @@ function PriceCell({
 }) {
   return (
     <input
+      key={`${smeta_item_id}:${price ?? ""}`}
       type="number"
       min={0}
       step={0.01}
       defaultValue={price ?? ""}
       onBlur={e => {
-        const v = e.target.value === "" ? null : parseFloat(e.target.value)
+        const raw = e.target.value.trim()
+        const v = raw === "" ? null : parseFloat(raw)
+        if (v !== null && isNaN(v)) return
+        if (v === price) return
         onUpdate(smeta_item_id, v)
       }}
       onKeyDown={e => { if (e.key === "Enter") (e.target as HTMLInputElement).blur() }}

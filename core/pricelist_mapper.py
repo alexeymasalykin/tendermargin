@@ -129,6 +129,16 @@ class PricelistStructure:
 
 
 @dataclass
+class WorkItem:
+    index: int
+    name: str
+    unit: str
+    quantity: float
+    ceiling_price: float = 0.0
+    code: str = ""
+
+
+@dataclass
 class MappingMatch:
     material_index: int
     pricelist_index: Optional[int]
@@ -399,20 +409,20 @@ def _trigrams(text: str) -> set[str]:
     return {norm[i : i + 3] for i in range(len(norm) - 2)}
 
 
-def prefilter_candidates(
-    material: MaterialRow,
+def _prefilter_by_text(
+    query_text: str,
     pricelist_items: list[dict],
     top_k: int = 15,
 ) -> list[dict]:
-    """Select top-K most relevant pricelist items for a single material using local text scoring."""
+    """Select top-K most relevant pricelist items for a text query using local text scoring."""
     if not pricelist_items:
         return []
     if len(pricelist_items) <= top_k:
         return list(pricelist_items)
 
-    m_words = _extract_words(material.name)
-    m_specs = _extract_specs(material.name)
-    m_tris = _trigrams(material.name)
+    q_words = _extract_words(query_text)
+    q_specs = _extract_specs(query_text)
+    q_tris = _trigrams(query_text)
 
     scored: list[tuple[float, int, dict]] = []
     for item in pricelist_items:
@@ -421,11 +431,11 @@ def prefilter_candidates(
         p_specs = _extract_specs(name)
         p_tris = _trigrams(name)
 
-        word_score = (len(m_words & p_words) / len(m_words)) if m_words else 0.0
-        tri_score = (len(m_tris & p_tris) / len(m_tris | p_tris)) if (m_tris or p_tris) else 0.0
+        word_score = (len(q_words & p_words) / len(q_words)) if q_words else 0.0
+        tri_score = (len(q_tris & p_tris) / len(q_tris | p_tris)) if (q_tris or p_tris) else 0.0
 
-        if m_specs:
-            spec_score = len(m_specs & p_specs) / len(m_specs)
+        if q_specs:
+            spec_score = len(q_specs & p_specs) / len(q_specs)
             total = 0.45 * word_score + 0.35 * spec_score + 0.20 * tri_score
         else:
             total = 0.65 * word_score + 0.35 * tri_score
@@ -435,6 +445,24 @@ def prefilter_candidates(
 
     scored.sort(key=lambda t: (-t[0], t[1]))
     return [item for _, _, item in scored[:top_k]]
+
+
+def prefilter_candidates(
+    material: MaterialRow,
+    pricelist_items: list[dict],
+    top_k: int = 15,
+) -> list[dict]:
+    """Select top-K most relevant pricelist items for a single material using local text scoring."""
+    return _prefilter_by_text(material.name, pricelist_items, top_k=top_k)
+
+
+def prefilter_work_candidates(
+    work: WorkItem,
+    pricelist_items: list[dict],
+    top_k: int = 15,
+) -> list[dict]:
+    """Select top-K most relevant pricelist items for a single work item."""
+    return _prefilter_by_text(work.name, pricelist_items, top_k=top_k)
 
 
 def _parse_unit(unit: str) -> tuple[float, str]:
@@ -572,7 +600,10 @@ def map_materials(
         for match in raw_matches:
             if not isinstance(match, dict) or "material_index" not in match:
                 continue
-            mat_idx = int(match["material_index"])
+            try:
+                mat_idx = int(match["material_index"])
+            except (TypeError, ValueError):
+                continue
             if mat_idx not in materials_by_index:
                 continue
 
@@ -628,6 +659,167 @@ def map_materials(
             progress_cb(processed, total_materials)
 
     return [best_by_material[m.index] for m in materials if m.index in best_by_material]
+
+
+def map_works(
+    works: list[WorkItem],
+    pricelist_items: list[dict],
+    batch_size: int = 12,
+    top_k: int = 15,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> list[MappingMatch]:
+    """Two-stage matching of smeta work items to contractor pricelist items."""
+    if not works or not pricelist_items:
+        return []
+
+    client = _get_client()
+    items_by_index = {item["index"]: item for item in pricelist_items}
+    works_by_index = {w.index: w for w in works}
+    best_by_work: dict[int, MappingMatch] = {}
+
+    total_works = len(works)
+    processed = 0
+
+    for batch_start in range(0, total_works, batch_size):
+        batch_works = works[batch_start : batch_start + batch_size]
+
+        candidate_pool: dict[int, dict] = {}
+        works_payload: list[dict] = []
+        for work in batch_works:
+            cands = prefilter_work_candidates(work, pricelist_items, top_k=top_k)
+            cand_indices = [c["index"] for c in cands]
+            for c in cands:
+                candidate_pool[c["index"]] = {
+                    "index": c["index"],
+                    "name": c["name"],
+                    "unit": c.get("unit", ""),
+                    "price": c["price"],
+                }
+            works_payload.append({
+                "index": work.index,
+                "code": work.code,
+                "name": work.name,
+                "unit": work.unit,
+                "quantity": work.quantity,
+                "candidate_indices": cand_indices,
+            })
+
+        if not candidate_pool:
+            for work in batch_works:
+                best_by_work[work.index] = MappingMatch(
+                    material_index=work.index,
+                    pricelist_index=None,
+                    confidence=0.0,
+                    reason="Подходящих расценок в прайсе подрядчика не найдено",
+                )
+            processed += len(batch_works)
+            if progress_cb:
+                progress_cb(processed, total_works)
+            continue
+
+        works_json = json.dumps(works_payload, ensure_ascii=False)
+        candidates_json = json.dumps(list(candidate_pool.values()), ensure_ascii=False)
+
+        text = _chat(
+            client,
+            f"""Ты сопоставляешь сметные работы (ГЭСН/ФЕР/ТЕР) с коммерческими расценками из прайс-листа субподрядчика.
+
+Работы из сметы (для каждой указаны предварительно отобранные candidate_indices):
+{works_json}
+
+Кандидаты из прайса подрядчика:
+{candidates_json}
+
+Для каждой работы выбери одну наиболее подходящую расценку из кандидатов (или null, если подходящей нет).
+Учитывай вид работ, технологию (монтаж vs демонтаж), тип основания, толщину/сечение.
+Если работа и расценка различаются по сути (например, демонтаж вместо монтажа), ставь null и confidence 0.
+
+Ответь строго в JSON-массиве без markdown:
+[
+  {{
+    "work_index": 0,
+    "pricelist_index": 5,
+    "confidence": 0.90,
+    "reason": "Совпадение вида и технологии работ"
+  }}
+]
+
+Если подходящей расценки нет, укажи "pricelist_index": null, "confidence": 0.""",
+            max_tokens=2500,
+        )
+
+        parsed = _parse_json(text)
+        if isinstance(parsed, dict) and "matches" in parsed:
+            raw_matches = parsed["matches"]
+        elif isinstance(parsed, list):
+            raw_matches = parsed
+        else:
+            raw_matches = []
+
+        for match in raw_matches:
+            if not isinstance(match, dict):
+                continue
+            raw_idx = match.get("work_index", match.get("material_index"))
+            if raw_idx is None:
+                continue
+            try:
+                work_idx = int(raw_idx)
+            except (TypeError, ValueError):
+                continue
+            if work_idx not in works_by_index:
+                continue
+
+            pl_idx = match.get("pricelist_index")
+            if pl_idx is not None:
+                try:
+                    pl_idx = int(pl_idx)
+                except (TypeError, ValueError):
+                    pl_idx = None
+
+            supplier_name = ""
+            supplier_price = 0.0
+            supplier_unit = ""
+            unit_mismatch = False
+
+            if pl_idx is not None and pl_idx in items_by_index:
+                item = items_by_index[pl_idx]
+                supplier_name = item["name"]
+                supplier_price = float(item["price"])
+                supplier_unit = item.get("unit", "")
+                unit_mismatch = check_unit_mismatch(works_by_index[work_idx].unit, supplier_unit)
+            else:
+                pl_idx = None
+
+            conf = max(0.0, min(1.0, float(match.get("confidence") or 0.0)))
+            mm = MappingMatch(
+                material_index=work_idx,
+                pricelist_index=pl_idx,
+                confidence=conf,
+                reason=str(match.get("reason") or ""),
+                supplier_name=supplier_name,
+                supplier_price=supplier_price,
+                supplier_unit=supplier_unit,
+                unit_mismatch=unit_mismatch,
+            )
+
+            prev = best_by_work.get(work_idx)
+            if prev is None or mm.confidence > prev.confidence:
+                best_by_work[work_idx] = mm
+
+        for work in batch_works:
+            if work.index not in best_by_work:
+                best_by_work[work.index] = MappingMatch(
+                    material_index=work.index,
+                    pricelist_index=None,
+                    confidence=0.0,
+                    reason="",
+                )
+
+        processed += len(batch_works)
+        if progress_cb:
+            progress_cb(processed, total_works)
+
+    return [best_by_work[w.index] for w in works if w.index in best_by_work]
 
 
 def confidence_color(confidence: float) -> str:

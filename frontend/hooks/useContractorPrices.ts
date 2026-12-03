@@ -1,5 +1,5 @@
 "use client"
-import { useState, useCallback, useRef } from "react"
+import { useState, useCallback, useRef, useEffect } from "react"
 import { api } from "@/lib/api"
 import { toast } from "sonner"
 import type { ContractorPrice } from "@/types/api"
@@ -10,17 +10,23 @@ export interface ContractorPriceRow extends ContractorPrice {
   delta_pct: number | null
 }
 
+function toRows(list: ContractorPrice[]): ContractorPriceRow[] {
+  return list.map(p => ({
+    ...p,
+    contractor_sum: p.price != null ? p.price * p.quantity : null,
+    delta_pct: p.price != null && p.ceiling_total > 0
+      ? ((p.ceiling_total - p.price * p.quantity) / p.ceiling_total) * 100
+      : null,
+  }))
+}
+
 export function useContractorPrices(projectId: string, initial: ContractorPrice[]) {
-  const [prices, setPrices] = useState<ContractorPriceRow[]>(
-    initial.map(p => ({
-      ...p,
-      contractor_sum: p.price != null ? p.price * p.quantity : null,
-      delta_pct: p.price != null && p.ceiling_total > 0
-        ? ((p.ceiling_total - p.price * p.quantity) / p.ceiling_total) * 100
-        : null,
-    }))
-  )
+  const [prices, setPrices] = useState<ContractorPriceRow[]>(() => toRows(initial))
   const pending = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
+
+  useEffect(() => {
+    setPrices(toRows(initial))
+  }, [initial])
 
   const updatePrice = useCallback((smeta_item_id: string, price: number | null) => {
     setPrices(prev =>

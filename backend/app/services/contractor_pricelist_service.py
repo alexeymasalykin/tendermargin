@@ -1,15 +1,13 @@
-"""Contractor work pricelist upload, structure detection, and AI mapping to smeta items."""
+"""Contractor work pricelist upload, structure detection, and AI mapping to smeta work items."""
 from __future__ import annotations
 
 import asyncio
 import logging
 import shutil
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict
-
-logger = logging.getLogger(__name__)
 
 from fastapi import HTTPException, UploadFile
 from sqlalchemy import select
@@ -17,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.models.contractor import ContractorPrice, ContractorPriceLibrary
+from app.models.pricelist import MappingTask
 from app.models.smeta import SmetaItem
 from app.schemas.pricelist import (
     PricelistMapStatus,
@@ -24,26 +23,24 @@ from app.schemas.pricelist import (
     PricelistStructure,
     PricelistUploadResult,
 )
+from app.services.pricelist_service import (
+    MAPPING_BATCH_SIZE,
+    PREVIEW_ROWS_LIMIT,
+    _clamp_structure_values,
+    _resolve_core_structure,
+)
+
+# Ensure repo root is on sys.path so `core.*` imports resolve when running from `backend/`
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS = {".xlsx", ".xls", ".pdf"}
 
-# In-memory task registry for contractor mapping
-_TASK_REGISTRY: Dict[str, PricelistMapStatus] = {}
-_TASK_CREATED: Dict[str, datetime] = {}
-_TASK_TTL_SECONDS = 3600  # 1 hour
-
-
-def _cleanup_stale_tasks() -> None:
-    """Remove completed/failed tasks older than TTL."""
-    now = datetime.now(timezone.utc)
-    stale = [
-        tid for tid, created in _TASK_CREATED.items()
-        if (now - created).total_seconds() > _TASK_TTL_SECONDS
-        and _TASK_REGISTRY.get(tid, PricelistMapStatus(status="completed", progress=0, total=0, matches=[])).status in ("completed", "failed")
-    ]
-    for tid in stale:
-        _TASK_REGISTRY.pop(tid, None)
-        _TASK_CREATED.pop(tid, None)
+# Strong references to running background tasks so GC cannot collect them mid-flight
+_BACKGROUND_TASKS: set[asyncio.Task] = set()
 
 
 def _validate_file(filename: str) -> None:
@@ -53,6 +50,14 @@ def _validate_file(filename: str) -> None:
             status_code=400,
             detail=f"Invalid extension '{ext}'. Allowed: .xlsx, .xls, .pdf",
         )
+
+
+def _latest_contractor_file(project_id: uuid.UUID) -> Path | None:
+    upload_dir = Path(settings.upload_dir) / str(project_id) / "contractor_pricelist"
+    if not upload_dir.exists():
+        return None
+    files = sorted(upload_dir.glob("*"), key=lambda f: f.stat().st_mtime, reverse=True)
+    return files[0] if files else None
 
 
 async def upload_contractor_pricelist(
@@ -71,84 +76,128 @@ async def upload_contractor_pricelist(
         )
 
     upload_dir = Path(settings.upload_dir) / str(project_id) / "contractor_pricelist"
-    # Clean old files before new upload
     if upload_dir.exists():
         shutil.rmtree(upload_dir)
     upload_dir.mkdir(parents=True, exist_ok=True)
-    filename = Path(upload.filename or "contractor_pricelist.xlsx").name
-    file_path = upload_dir / filename
-    file_path.write_bytes(content)
 
     upload_id = uuid.uuid4()
-    return PricelistUploadResult(upload_id=upload_id, filename=filename)
+    safe_name = Path(upload.filename or "contractor_pricelist.xlsx").name
+    file_path = upload_dir / f"{upload_id}_{safe_name}"
+    file_path.write_bytes(content)
+
+    return PricelistUploadResult(upload_id=upload_id, filename=safe_name)
 
 
 async def detect_contractor_structure(
     project_id: uuid.UUID,
 ) -> PricelistStructure:
-    upload_dir = Path(settings.upload_dir) / str(project_id) / "contractor_pricelist"
-    files = sorted(upload_dir.glob("*"), key=lambda f: f.stat().st_mtime, reverse=True) if upload_dir.exists() else []
-    if not files:
+    latest = _latest_contractor_file(project_id)
+    if latest is None:
         raise HTTPException(status_code=400, detail="No contractor pricelist uploaded")
 
-    file_path = str(files[0])
+    file_path = str(latest)
+    structure_data: dict = {}
+    preview_rows: list[list[str]] = []
 
     try:
-        from core.pricelist_mapper import detect_structure as core_detect
+        from core.pricelist_mapper import (
+            detect_structure as core_detect,
+            read_pricelist_preview,
+        )
 
-        loop = asyncio.get_running_loop()
-        structure_data = await loop.run_in_executor(None, core_detect, file_path)
-        if not isinstance(structure_data, dict):
-            structure_data = vars(structure_data)
+        preview_rows = await asyncio.to_thread(
+            read_pricelist_preview, file_path, PREVIEW_ROWS_LIMIT
+        )
+        detected = await asyncio.to_thread(core_detect, file_path)
+        structure_data = detected if isinstance(detected, dict) else vars(detected)
+    except ImportError:
+        logger.warning("core.pricelist_mapper not available, returning default structure")
     except Exception as exc:
-        logger.exception("Structure detection failed: %s", exc)
-        raise HTTPException(status_code=500, detail=f"Structure detection failed: {exc}")
+        logger.error("Contractor structure detection failed: %s", exc, exc_info=True)
+
+    raw_unit = structure_data.get("unit_col")
+    raw_vat_rate = structure_data.get("vat_rate")
+    clamped = _clamp_structure_values(
+        header_row=int(structure_data.get("header_row", 0) or 0),
+        name_col=int(structure_data.get("name_col", 0) or 0),
+        price_col=int(structure_data["price_col"]) if structure_data.get("price_col") is not None else 1,
+        unit_col=int(raw_unit) if raw_unit is not None else None,
+        vat_included=bool(structure_data.get("vat_included", True)),
+        vat_rate=float(raw_vat_rate) if raw_vat_rate is not None else 20.0,
+    )
+    header_row = clamped["header_row"]
+    name_col = clamped["name_col"]
+    price_col = clamped["price_col"]
+    unit_col = clamped["unit_col"]
+
+    raw_columns: list[str] = []
+    if 0 <= header_row < len(preview_rows):
+        raw_columns = preview_rows[header_row]
 
     return PricelistStructure(
-        name_column=structure_data.get("name_column"),
-        unit_column=structure_data.get("unit_column"),
-        price_column=structure_data.get("price_column"),
-        raw_columns=structure_data.get("raw_columns", []),
-        extra={k: v for k, v in structure_data.items()
-               if k not in {"name_column", "unit_column", "price_column", "raw_columns"}},
+        header_row=header_row,
+        name_col=name_col,
+        price_col=price_col,
+        unit_col=unit_col,
+        vat_included=clamped["vat_included"],
+        vat_rate=clamped["vat_rate"],
+        preview_rows=preview_rows,
+        name_column=raw_columns[name_col] if 0 <= name_col < len(raw_columns) else None,
+        unit_column=(
+            raw_columns[unit_col]
+            if unit_col is not None and 0 <= unit_col < len(raw_columns)
+            else None
+        ),
+        price_column=raw_columns[price_col] if 0 <= price_col < len(raw_columns) else None,
+        raw_columns=raw_columns,
+        extra=clamped,
     )
 
 
 async def _run_contractor_mapping_task(
-    task_id: str,
+    task_id: uuid.UUID,
     project_id: uuid.UUID,
     structure: PricelistStructure,
     user_id: uuid.UUID,
 ) -> None:
     from app.database import AsyncSessionLocal
 
-    task = _TASK_REGISTRY[task_id]
     async with AsyncSessionLocal() as db:
+        task_res = await db.execute(select(MappingTask).where(MappingTask.id == task_id))
+        task = task_res.scalar_one_or_none()
+        if task is None:
+            return
+
         try:
-            # Get smeta items (work positions)
             si_result = await db.execute(
                 select(SmetaItem)
-                .where(SmetaItem.project_id == project_id)
+                .where(
+                    SmetaItem.project_id == project_id,
+                    SmetaItem.item_type == "work",
+                )
                 .order_by(SmetaItem.number)
             )
             smeta_items = si_result.scalars().all()
             task.total = len(smeta_items)
+            await db.commit()
 
             if not smeta_items:
                 task.status = "failed"
-                task.error = "No smeta items found. Upload a smeta first."
+                task.error = "В смете не найдено работ. Сначала загрузите смету."
+                task.updated_at = datetime.now(timezone.utc)
+                await db.commit()
                 return
 
-            # Find the uploaded file
-            upload_dir = Path(settings.upload_dir) / str(project_id) / "contractor_pricelist"
-            files = sorted(upload_dir.glob("*"), key=lambda f: f.stat().st_mtime, reverse=True) if upload_dir.exists() else []
-            if not files:
+            latest_file = _latest_contractor_file(project_id)
+            if latest_file is None:
                 task.status = "failed"
-                task.error = "Contractor pricelist file not found"
+                task.error = "Файл прайса подрядчика не найден"
+                task.updated_at = datetime.now(timezone.utc)
+                await db.commit()
                 return
-            file_path = str(files[0])
+            initial_file_path = latest_file
 
-            # Library lookup: check cached prices first
+            # Library lookup: check cached work prices by FSNB code
             lib_result = await db.execute(
                 select(ContractorPriceLibrary).where(ContractorPriceLibrary.user_id == user_id)
             )
@@ -164,9 +213,14 @@ async def _run_contractor_mapping_task(
                         "supplier_name": lib_entry.name,
                         "supplier_price": float(lib_entry.price),
                         "confidence": 1.0,
+                        "unit_mismatch": False,
                     }
                 else:
                     items_for_llm.append((i, si))
+
+            if cached:
+                task.progress = len(cached)
+                await db.commit()
 
             try:
                 from core.pricelist_mapper import (
@@ -176,19 +230,18 @@ async def _run_contractor_mapping_task(
                     read_pricelist_data,
                 )
 
-                ex = structure.extra or {}
+                resolved = _resolve_core_structure(structure)
                 core_structure = CoreStructure(
-                    header_row=int(ex.get("header_row") or 0),
-                    name_col=int(ex.get("name_col") or 0),
-                    price_col=int(ex.get("price_col") or 0),
-                    unit_col=int(ex["unit_col"]) if ex.get("unit_col") is not None else None,
-                    vat_included=bool(ex.get("vat_included", True)),
-                    vat_rate=float(ex.get("vat_rate") or 20),
+                    header_row=resolved["header_row"],
+                    name_col=resolved["name_col"],
+                    price_col=resolved["price_col"],
+                    unit_col=resolved["unit_col"],
+                    vat_included=resolved["vat_included"],
+                    vat_rate=resolved["vat_rate"],
                 )
 
-                loop = asyncio.get_running_loop()
-                pricelist_items = await loop.run_in_executor(
-                    None, read_pricelist_data, file_path, core_structure,
+                pricelist_items = await asyncio.to_thread(
+                    read_pricelist_data, str(initial_file_path), core_structure
                 )
 
                 work_rows = [
@@ -203,20 +256,28 @@ async def _run_contractor_mapping_task(
                     for orig_idx, si in items_for_llm
                 ]
 
+                matches_raw = []
                 if work_rows and pricelist_items:
-                    matches_raw = await loop.run_in_executor(
-                        None, map_works, work_rows, pricelist_items,
-                    )
-                else:
-                    matches_raw = []
+                    done_count = len(cached)
+                    for batch_start in range(0, len(work_rows), MAPPING_BATCH_SIZE):
+                        chunk = work_rows[batch_start : batch_start + MAPPING_BATCH_SIZE]
+                        chunk_matches = await asyncio.to_thread(
+                            map_works, chunk, pricelist_items, MAPPING_BATCH_SIZE
+                        )
+                        matches_raw.extend(chunk_matches)
+                        done_count += len(chunk)
+                        task.progress = min(done_count, len(smeta_items))
+                        task.updated_at = datetime.now(timezone.utc)
+                        await db.commit()
 
                 best_by_item: dict[int, dict] = {}
                 for mm in matches_raw:
                     idx = mm.material_index
                     entry = {
-                        "supplier_name": mm.supplier_name,
-                        "supplier_price": mm.supplier_price,
+                        "supplier_name": mm.supplier_name or None,
+                        "supplier_price": mm.supplier_price if mm.pricelist_index is not None else None,
                         "confidence": mm.confidence,
+                        "unit_mismatch": mm.unit_mismatch,
                     }
                     if idx not in best_by_item or mm.confidence > best_by_item[idx]["confidence"]:
                         best_by_item[idx] = entry
@@ -224,35 +285,65 @@ async def _run_contractor_mapping_task(
                 best_by_item.update(cached)
 
                 matches_dicts = [
-                    best_by_item.get(i, {"supplier_name": None, "supplier_price": None, "confidence": 0.0})
+                    best_by_item.get(
+                        i,
+                        {
+                            "supplier_name": None,
+                            "supplier_price": None,
+                            "confidence": 0.0,
+                            "unit_mismatch": False,
+                        },
+                    )
                     for i in range(len(smeta_items))
                 ]
             except ImportError as imp_err:
                 logger.error("core.pricelist_mapper import failed: %s", imp_err)
                 task.status = "failed"
                 task.error = f"Модуль маппинга не найден: {imp_err}"
+                task.updated_at = datetime.now(timezone.utc)
+                await db.commit()
                 return
 
-            # Update ContractorPrice records with matched/cached prices
-            for i, (si, match) in enumerate(zip(smeta_items, matches_dicts)):
+            # Guard against race with a newer upload or newer mapping task
+            latest_task_res = await db.execute(
+                select(MappingTask.id)
+                .where(
+                    MappingTask.project_id == project_id,
+                    MappingTask.task_type == "contractor",
+                )
+                .order_by(MappingTask.created_at.desc())
+                .limit(1)
+            )
+            latest_task_id = latest_task_res.scalar_one_or_none()
+
+            if not initial_file_path.exists() or latest_task_id != task_id:
+                task.status = "failed"
+                task.error = "Superseded by a newer upload or mapping task"
+                task.updated_at = datetime.now(timezone.utc)
+                await db.commit()
+                return
+
+            # Pre-load existing ContractorPrice rows for this project
+            cp_res = await db.execute(
+                select(ContractorPrice).where(ContractorPrice.project_id == project_id)
+            )
+            cp_by_item_id = {cp.smeta_item_id: cp for cp in cp_res.scalars().all()}
+
+            partials: list[dict] = []
+            for si, match in zip(smeta_items, matches_dicts):
                 confidence = min(1.0, max(0.0, float(match.get("confidence", 0))))
                 price = match.get("supplier_price")
+                unit_mismatch = bool(match.get("unit_mismatch", False))
 
-                if price is not None and confidence >= 0.5:
-                    # Find existing contractor price for this smeta item
-                    cp_result = await db.execute(
-                        select(ContractorPrice).where(
-                            ContractorPrice.project_id == project_id,
-                            ContractorPrice.smeta_item_id == si.id,
-                        )
-                    )
-                    cp = cp_result.scalar_one_or_none()
-                    if cp:
+                # Auto-fill ContractorPrice only when units match and confidence >= 0.5
+                if price is not None and confidence >= 0.5 and not unit_mismatch:
+                    cp = cp_by_item_id.get(si.id)
+                    if cp is not None:
                         cp.price = price
                         cp.updated_at = datetime.now(timezone.utc)
 
-                        # Sync to library
-                        if cp.fsnb_code:
+                        # Sync only high-confidence matches into user's contractor library
+                        if cp.fsnb_code and confidence >= 0.85:
                             lib_entry = library.get(cp.fsnb_code)
                             if lib_entry:
                                 lib_entry.price = price
@@ -266,54 +357,97 @@ async def _run_contractor_mapping_task(
                                     price=price,
                                 )
                                 db.add(new_lib)
+                                library[cp.fsnb_code] = new_lib
 
-                status = "accepted" if confidence >= 0.85 else "pending"
-                partial = PricelistMatchPartial(
-                    material_name=si.name,
-                    supplier_name=match.get("supplier_name"),
-                    supplier_price=price,
-                    confidence=confidence,
-                    status=status,
+                status = (
+                    "accepted"
+                    if confidence >= 0.85 and price is not None and not unit_mismatch
+                    else "pending"
                 )
-                task.matches.append(partial)
-                task.progress = i + 1
+                partials.append(
+                    PricelistMatchPartial(
+                        material_name=si.name,
+                        supplier_name=match.get("supplier_name"),
+                        supplier_price=price,
+                        confidence=confidence,
+                        status=status,
+                        unit_mismatch=unit_mismatch,
+                    ).model_dump()
+                )
 
-                if (i + 1) % 5 == 0:
-                    await db.flush()
-                    await asyncio.sleep(0)
-
-            await db.commit()
+            task.matches_json = partials
+            task.progress = len(smeta_items)
             task.status = "completed"
+            task.updated_at = datetime.now(timezone.utc)
+            await db.commit()
 
         except Exception as exc:
-            logger.exception("Contractor mapping failed: %s", exc)
-            task.status = "failed"
-            task.error = str(exc)
+            logger.exception("Contractor mapping task %s failed: %s", task_id, exc)
             try:
                 await db.rollback()
+                err_res = await db.execute(select(MappingTask).where(MappingTask.id == task_id))
+                err_task = err_res.scalar_one_or_none()
+                if err_task is not None:
+                    err_task.status = "failed"
+                    err_task.error = str(exc)
+                    err_task.updated_at = datetime.now(timezone.utc)
+                    await db.commit()
             except Exception:
-                logger.warning("Rollback failed after mapping error")
+                logger.exception("Failed to persist contractor mapping failure state")
 
 
-def start_contractor_mapping_task(
+async def start_contractor_mapping_task(
     project_id: uuid.UUID,
     structure: PricelistStructure,
     user_id: uuid.UUID,
+    db: AsyncSession,
 ) -> str:
-    _cleanup_stale_tasks()
-    task_id = str(uuid.uuid4())
-    _TASK_REGISTRY[task_id] = PricelistMapStatus(
-        status="running", progress=0, total=0, matches=[]
+    task = MappingTask(
+        project_id=project_id,
+        task_type="contractor",
+        status="running",
+        progress=0,
+        total=0,
+        matches_json=[],
     )
-    _TASK_CREATED[task_id] = datetime.now(timezone.utc)
-    asyncio.ensure_future(
-        _run_contractor_mapping_task(task_id, project_id, structure, user_id)
+    db.add(task)
+    await db.commit()
+    await db.refresh(task)
+
+    bg_task = asyncio.create_task(
+        _run_contractor_mapping_task(task.id, project_id, structure, user_id)
     )
-    return task_id
+    _BACKGROUND_TASKS.add(bg_task)
+    bg_task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return str(task.id)
 
 
-def get_contractor_task_status(task_id: str) -> PricelistMapStatus:
-    task = _TASK_REGISTRY.get(task_id)
+async def get_contractor_task_status(
+    project_id: uuid.UUID,
+    task_id: str,
+    db: AsyncSession,
+) -> PricelistMapStatus:
+    try:
+        tid = uuid.UUID(task_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    result = await db.execute(
+        select(MappingTask).where(
+            MappingTask.id == tid,
+            MappingTask.project_id == project_id,
+            MappingTask.task_type == "contractor",
+        )
+    )
+    task = result.scalar_one_or_none()
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    return task
+
+    matches = [PricelistMatchPartial(**m) for m in (task.matches_json or [])]
+    return PricelistMapStatus(
+        status=task.status,
+        progress=task.progress,
+        total=task.total,
+        matches=matches,
+        error=task.error,
+    )
