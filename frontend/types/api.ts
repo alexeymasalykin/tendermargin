@@ -91,6 +91,7 @@ export interface MarginItem {
   margin: number
   margin_pct: number
   status: "green" | "yellow" | "red" | "loss"
+  has_price: boolean
 }
 
 export interface MarginResult {
@@ -101,6 +102,15 @@ export interface MarginResult {
   min_profit: number
   max_discount_pct: number
   floor_price: number
+  priced_ceiling: number
+  coverage_pct: number
+  unpriced_count: number
+  work_ceiling: number
+  work_cost: number
+  work_margin: number
+  material_ceiling: number
+  material_cost: number
+  material_margin: number
   items: MarginItem[]
 }
 

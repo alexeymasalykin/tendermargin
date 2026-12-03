@@ -22,7 +22,7 @@ if (_REPO_ROOT / "core").is_dir() and str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from core.parser_excel import parse_excel  # noqa: E402
-from core.materials import aggregate_materials, _normalize_unit  # noqa: E402
+from core.materials import aggregate_materials, _normalize_name, _normalize_unit  # noqa: E402
 
 try:
     from core.parser_pdf import parse_pdf  # type: ignore[import-not-found]
@@ -61,8 +61,8 @@ async def _cascade_delete_smeta(project_id: uuid.UUID, db: AsyncSession) -> None
     await db.execute(delete(PricelistMatch).where(PricelistMatch.project_id == project_id))
     await db.execute(delete(PricelistUpload).where(PricelistUpload.project_id == project_id))
     await db.execute(delete(ContractorPrice).where(ContractorPrice.project_id == project_id))
-    await db.execute(delete(Material).where(Material.project_id == project_id))
     await db.execute(delete(SmetaItem).where(SmetaItem.project_id == project_id))
+    await db.execute(delete(Material).where(Material.project_id == project_id))
     await db.execute(delete(SmetaUpload).where(SmetaUpload.project_id == project_id))
 
 
@@ -190,32 +190,6 @@ async def parse_smeta_background(
                 logger.info("SmetaUpload %s was superseded during parsing; discarding stale result", upload_id)
                 return
 
-            items_to_add = []
-            for item in parse_result.items:
-                raw_unit = item.unit or ""
-                raw_qty = float(item.quantity or 0)
-                norm_unit, norm_qty = _normalize_unit(raw_unit, raw_qty)
-                smeta_item = SmetaItem(
-                    project_id=project_id,
-                    number=item.number,
-                    code=item.code or "",
-                    name=item.name,
-                    unit=norm_unit,
-                    quantity=norm_qty,
-                    unit_price=float(item.total_price / norm_qty) if norm_qty else 0,
-                    total_price=float(item.total_price or 0),
-                    item_type=item.item_type or "unknown",
-                    section=item.section or "",
-                )
-                items_to_add.append(smeta_item)
-
-            db.add_all(items_to_add)
-            await db.flush()
-
-            smeta_upload.parse_status = "completed"
-            smeta_upload.parse_error = None
-            smeta_upload.parsed_at = datetime.now(timezone.utc)
-
             materials_to_add = []
             for mat in material_rows:
                 material = Material(
@@ -228,6 +202,45 @@ async def parse_smeta_background(
                 )
                 materials_to_add.append(material)
             db.add_all(materials_to_add)
+            await db.flush()
+
+            mat_lookup: dict[tuple[str, str], uuid.UUID] = {
+                (_normalize_name(m.name), (m.unit or "").lower().strip()): m.id
+                for m in materials_to_add
+            }
+
+            items_to_add = []
+            for item in parse_result.items:
+                raw_unit = item.unit or ""
+                raw_qty = float(item.quantity or 0)
+                norm_unit, norm_qty = _normalize_unit(raw_unit, raw_qty)
+                item_type = item.item_type or "unknown"
+                linked_mat_id = (
+                    mat_lookup.get((_normalize_name(item.name), norm_unit.lower().strip()))
+                    if item_type in ("material", "equipment")
+                    else None
+                )
+                smeta_item = SmetaItem(
+                    project_id=project_id,
+                    material_id=linked_mat_id,
+                    number=item.number,
+                    code=item.code or "",
+                    name=item.name,
+                    unit=norm_unit,
+                    quantity=norm_qty,
+                    unit_price=float(item.total_price / norm_qty) if norm_qty else 0,
+                    total_price=float(item.total_price or 0),
+                    item_type=item_type,
+                    section=item.section or "",
+                )
+                items_to_add.append(smeta_item)
+
+            db.add_all(items_to_add)
+            await db.flush()
+
+            smeta_upload.parse_status = "completed"
+            smeta_upload.parse_error = None
+            smeta_upload.parsed_at = datetime.now(timezone.utc)
 
             work_items = [i for i in items_to_add if i.item_type == "work"]
             if work_items:
