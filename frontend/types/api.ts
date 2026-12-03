@@ -26,6 +26,15 @@ export interface ProjectDetail extends Project {
   progress: ProjectProgress
 }
 
+export interface SmetaParseStatus {
+  status: "none" | "pending" | "processing" | "completed" | "failed"
+  upload_id: string | null
+  filename: string | null
+  item_count: number
+  total_sum: number
+  error: string | null
+}
+
 export interface SmetaItem {
   id: string
   number: number

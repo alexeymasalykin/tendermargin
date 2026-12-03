@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -15,39 +17,43 @@ from app.models.material import Material
 from app.models.pricelist import PricelistMatch, PricelistUpload
 from app.models.smeta import SmetaItem, SmetaUpload
 
-try:
-    from core.parser_excel import parse_excel
-    from core.parser_pdf import parse_pdf
-    from core.materials import aggregate_materials, _normalize_unit
-except ImportError:
-    parse_excel = None  # type: ignore
-    parse_pdf = None  # type: ignore
-    aggregate_materials = None  # type: ignore
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+if (_REPO_ROOT / "core").is_dir() and str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-    def _normalize_unit(unit: str, quantity: float) -> tuple[str, float]:  # type: ignore
-        return unit.strip(), quantity
+from core.parser_excel import parse_excel  # noqa: E402
+from core.materials import aggregate_materials, _normalize_unit  # noqa: E402
+
+try:
+    from core.parser_pdf import parse_pdf  # type: ignore[import-not-found]
+except ImportError:
+    parse_pdf = None  # type: ignore
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_EXTENSIONS = {".xlsx", ".xls", ".pdf"}
+ALLOWED_EXTENSIONS = {".xlsx", ".xls"}
 MAGIC_SIGNATURES = {
     b"\x50\x4b\x03\x04": "xlsx/xls zip-based",
     b"\xd0\xcf\x11\xe0": "xls legacy",
-    b"\x25\x50\x44\x46": "pdf",
 }
 
 
 def _validate_file(filename: str, content: bytes) -> None:
     ext = Path(filename).suffix.lower()
+    if ext == ".pdf":
+        raise HTTPException(
+            status_code=400,
+            detail="Формат PDF пока не поддерживается. Загрузите Excel-смету (.xlsx или .xls).",
+        )
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Invalid extension '{ext}'. Allowed: {', '.join(ALLOWED_EXTENSIONS)}",
+            detail=f"Invalid extension '{ext}'. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
         )
     if not any(content.startswith(sig) for sig in MAGIC_SIGNATURES):
         raise HTTPException(
             status_code=400,
-            detail="File content does not match a valid Excel or PDF format (magic bytes check failed)",
+            detail="File content does not match a valid Excel format (magic bytes check failed)",
         )
 
 
@@ -83,13 +89,17 @@ async def process_smeta_upload(
     upload_dir = Path(settings.upload_dir) / str(project_id)
     upload_dir.mkdir(parents=True, exist_ok=True)
     safe_filename = Path(upload.filename).name if upload.filename else "smeta"
-    file_path = upload_dir / safe_filename
+    upload_id = uuid.uuid4()
+    file_path = upload_dir / f"{upload_id}_{safe_filename}"
     file_path.write_bytes(content)
 
     smeta_upload = SmetaUpload(
+        id=upload_id,
         project_id=project_id,
         filename=safe_filename,
         file_path=str(file_path),
+        parse_status="pending",
+        parse_error=None,
     )
     db.add(smeta_upload)
     await db.commit()
@@ -98,6 +108,43 @@ async def process_smeta_upload(
     return {
         "upload_id": str(smeta_upload.id),
         "filename": safe_filename,
+        "file_path": str(file_path),
+        "status": smeta_upload.parse_status,
+    }
+
+
+async def get_smeta_status(project_id: uuid.UUID, db: AsyncSession) -> dict:
+    """Return latest smeta upload parse status and item summary for a project."""
+    upload_res = await db.execute(
+        select(SmetaUpload)
+        .where(SmetaUpload.project_id == project_id)
+        .order_by(SmetaUpload.created_at.desc())
+        .limit(1)
+    )
+    smeta_upload = upload_res.scalar_one_or_none()
+    if smeta_upload is None:
+        return {
+            "status": "none",
+            "upload_id": None,
+            "filename": None,
+            "item_count": 0,
+            "total_sum": 0.0,
+            "error": None,
+        }
+
+    stats_res = await db.execute(
+        select(func.count(SmetaItem.id), func.coalesce(func.sum(SmetaItem.total_price), 0))
+        .where(SmetaItem.project_id == project_id)
+    )
+    item_count, total_sum = stats_res.one()
+
+    return {
+        "status": smeta_upload.parse_status,
+        "upload_id": str(smeta_upload.id),
+        "filename": smeta_upload.filename,
+        "item_count": int(item_count or 0),
+        "total_sum": float(total_sum or 0),
+        "error": smeta_upload.parse_error,
     }
 
 
@@ -120,11 +167,28 @@ async def parse_smeta_background(
                 logger.error("SmetaUpload %s not found for background parse", upload_id)
                 return
 
+            smeta_upload.parse_status = "processing"
+            smeta_upload.parse_error = None
+            await db.commit()
+
             ext = Path(file_path).suffix.lower()
             if ext == ".pdf":
-                parse_result = parse_pdf(file_path)
+                if parse_pdf is None:
+                    raise ValueError("Формат PDF пока не поддерживается. Загрузите Excel-смету (.xlsx или .xls).")
+                parse_result = await asyncio.to_thread(parse_pdf, file_path)
             else:
-                parse_result = parse_excel(file_path)
+                parse_result = await asyncio.to_thread(parse_excel, file_path)
+
+            material_rows = await asyncio.to_thread(aggregate_materials, parse_result.items)
+
+            # Re-verify that this upload was not superseded by a newer upload during parsing
+            fresh_res = await db.execute(
+                select(SmetaUpload).where(SmetaUpload.id == upload_id)
+            )
+            smeta_upload = fresh_res.scalar_one_or_none()
+            if smeta_upload is None:
+                logger.info("SmetaUpload %s was superseded during parsing; discarding stale result", upload_id)
+                return
 
             items_to_add = []
             for item in parse_result.items:
@@ -148,9 +212,10 @@ async def parse_smeta_background(
             db.add_all(items_to_add)
             await db.flush()
 
+            smeta_upload.parse_status = "completed"
+            smeta_upload.parse_error = None
             smeta_upload.parsed_at = datetime.now(timezone.utc)
 
-            material_rows = aggregate_materials(parse_result.items)
             materials_to_add = []
             for mat in material_rows:
                 material = Material(
@@ -197,3 +262,15 @@ async def parse_smeta_background(
         except Exception as e:
             logger.error("Background smeta parse failed for %s: %s", upload_id, e, exc_info=True)
             await db.rollback()
+            try:
+                err_res = await db.execute(
+                    select(SmetaUpload).where(SmetaUpload.id == upload_id)
+                )
+                failed_upload = err_res.scalar_one_or_none()
+                if failed_upload is not None:
+                    failed_upload.parse_status = "failed"
+                    failed_upload.parse_error = str(e)[:1000]
+                    await db.commit()
+            except Exception:
+                logger.error("Failed to persist parse_status=failed for %s", upload_id, exc_info=True)
+                await db.rollback()

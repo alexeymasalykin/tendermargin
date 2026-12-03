@@ -4,8 +4,6 @@ import math
 import uuid
 from typing import Optional
 
-from pathlib import Path
-
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,10 +12,13 @@ from app.database import get_db
 from app.deps import get_current_user
 from app.models.smeta import SmetaItem
 from app.models.user import User
-from app.schemas.smeta import SmetaItemOut, SmetaItemsPage, SmetaUploadResult
+from app.schemas.smeta import SmetaItemOut, SmetaItemsPage, SmetaParseStatusOut, SmetaUploadResult
 from app.services.project_service import get_project_or_404
-from app.config import settings
-from app.services.smeta_service import parse_smeta_background, process_smeta_upload
+from app.services.smeta_service import (
+    get_smeta_status,
+    parse_smeta_background,
+    process_smeta_upload,
+)
 
 router = APIRouter(tags=["smeta"])
 
@@ -44,9 +45,24 @@ async def upload_smeta(
         project_id,
         current_user.id,
         uuid.UUID(result["upload_id"]),
-        str(Path(settings.upload_dir) / str(project_id) / result["filename"]),
+        result["file_path"],
     )
-    return SmetaUploadResult(**result)
+    return SmetaUploadResult(
+        upload_id=result["upload_id"],
+        filename=result["filename"],
+        status=result["status"],
+    )
+
+
+@router.get("/projects/{project_id}/smeta/status", response_model=SmetaParseStatusOut)
+async def smeta_parse_status(
+    project_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SmetaParseStatusOut:
+    await get_project_or_404(project_id, current_user.id, db)
+    data = await get_smeta_status(project_id, db)
+    return SmetaParseStatusOut(**data)
 
 
 @router.get("/projects/{project_id}/smeta/items", response_model=SmetaItemsPage)

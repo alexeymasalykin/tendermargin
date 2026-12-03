@@ -254,3 +254,81 @@ async def test_project_progress_after_upload(
     assert progress["smeta"]["status"] == "completed"
     assert progress["smeta"]["item_count"] == 1
     assert progress["smeta"]["total_sum"] == 84000.0
+
+
+@pytest.mark.asyncio
+async def test_upload_pdf_rejected_with_clear_error(
+    auth_client: AsyncClient, project_id: str
+) -> None:
+    pdf_bytes = b"%PDF-1.4\n%fake pdf content"
+    response = await auth_client.post(
+        f"/api/v1/projects/{project_id}/smeta/upload",
+        files={"file": ("smeta.pdf", io.BytesIO(pdf_bytes), "application/pdf")},
+    )
+    assert response.status_code == 400
+    assert "pdf" in response.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_smeta_status_lifecycle_real_parser(
+    auth_client: AsyncClient, project_id: str
+) -> None:
+    # Before upload: status is "none"
+    st_before = await auth_client.get(f"/api/v1/projects/{project_id}/smeta/status")
+    assert st_before.status_code == 200
+    assert st_before.json()["status"] == "none"
+
+    # Upload real flat xlsx without mocking parse_excel
+    xlsx_bytes = _make_fake_xlsx()
+    up_resp = await auth_client.post(
+        f"/api/v1/projects/{project_id}/smeta/upload",
+        files={
+            "file": (
+                "real_flat.xlsx",
+                io.BytesIO(xlsx_bytes),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert up_resp.status_code == 200
+
+    st_after = await auth_client.get(f"/api/v1/projects/{project_id}/smeta/status")
+    assert st_after.status_code == 200
+    data = st_after.json()
+    assert data["status"] == "completed"
+    assert data["filename"] == "real_flat.xlsx"
+    assert data["item_count"] == 1
+    assert data["total_sum"] == 84000.0
+    assert data["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_smeta_status_failed_on_empty_xlsx(
+    auth_client: AsyncClient, project_id: str
+) -> None:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Случайный текст"])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    up_resp = await auth_client.post(
+        f"/api/v1/projects/{project_id}/smeta/upload",
+        files={
+            "file": (
+                "empty.xlsx",
+                io.BytesIO(buf.getvalue()),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert up_resp.status_code == 200
+
+    st_after = await auth_client.get(f"/api/v1/projects/{project_id}/smeta/status")
+    assert st_after.status_code == 200
+    data = st_after.json()
+    assert data["status"] == "failed"
+    assert data["error"] is not None
+    assert "не удалось найти позиции" in data["error"].lower()

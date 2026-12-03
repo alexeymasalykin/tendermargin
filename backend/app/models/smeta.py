@@ -17,6 +17,8 @@ class SmetaUpload(Base):
     project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"))
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    parse_status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending", nullable=False)
+    parse_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     parsed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

@@ -82,8 +82,8 @@ def aggregate_materials(items: list[SmetaItem]) -> list[MaterialRow]:
                 codes=[it.code],
             )
 
-    # Re-number after aggregation
-    result = list(groups.values())
+    # Exclude net non-positive deductions (e.g. replaced base materials with negative qty)
+    result = [row for row in groups.values() if row.quantity > 0]
     for i, row in enumerate(result, 1):
         row.index = i
     return result
