@@ -27,6 +27,7 @@ export function PricelistWizard({ projectId }: { projectId: string }) {
   const [structure, setStructure] = useState<PricelistStructure | null>(null)
   const [supplierLabel, setSupplierLabel] = useState("")
   const [uploadId, setUploadId] = useState<string | null>(null)
+  const [rfqImported, setRfqImported] = useState<number | null>(null)
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const pollGenRef = useRef(0)
@@ -47,9 +48,17 @@ export function PricelistWizard({ projectId }: { projectId: string }) {
     stopPolling()
     setUploading(true)
     setError(null)
+    setRfqImported(null)
     try {
       const uploaded = await api.pricelist.upload(projectId, file, supplierLabel)
       setUploadId(uploaded.upload_id)
+      if (uploaded.is_rfq_template) {
+        setUploading(false)
+        setRfqImported(uploaded.imported_count ?? 0)
+        setStep("map")
+        router.refresh()
+        return
+      }
       setStep("detect")
       setUploading(false)
       setDetecting(true)
@@ -160,9 +169,9 @@ export function PricelistWizard({ projectId }: { projectId: string }) {
             "border-border hover:border-primary/50"
           )}>
             <Upload className="w-8 h-8 text-muted-foreground mb-3" />
-            <p className="text-sm font-medium">Загрузите прайс поставщика (.xlsx, .pdf)</p>
+            <p className="text-sm font-medium">Загрузите заполненный запрос КП или прайс поставщика (.xlsx, .pdf)</p>
             <p className="text-xs text-muted-foreground mt-1">
-              Можно загрузить несколько прайсов — система сравнит цены и выберет лучший вариант
+              Заполненный шаблон КП загружается мгновенно без AI; сторонний прайс — через авто-маппинг
             </p>
             <input
               type="file" accept=".xlsx,.xls,.pdf" className="sr-only"
@@ -362,7 +371,11 @@ export function PricelistWizard({ projectId }: { projectId: string }) {
 
       {step === "map" && (
         <div className="flex items-center gap-4">
-          <p className="text-sm text-success">✓ Маппинг завершён. Проверьте результаты ниже.</p>
+          <p className="text-sm text-success">
+            {rfqImported !== null
+              ? `✓ Распознан шаблон КП: мгновенно импортировано ${rfqImported} цен (без AI).`
+              : "✓ Маппинг завершён. Проверьте результаты ниже."}
+          </p>
           <button
             type="button"
             onClick={() => {
@@ -370,6 +383,7 @@ export function PricelistWizard({ projectId }: { projectId: string }) {
               setStructure(null)
               setSupplierLabel("")
               setUploadId(null)
+              setRfqImported(null)
             }}
             className="text-xs text-muted-foreground hover:text-foreground underline"
           >

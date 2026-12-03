@@ -186,6 +186,7 @@ async def upload_pricelist(
     upload: UploadFile,
     db: AsyncSession,
     supplier_label: Optional[str] = None,
+    user_id: Optional[uuid.UUID] = None,
 ) -> PricelistUploadResult:
     _validate_pricelist_file(upload.filename or "")
     content = await upload.read()
@@ -196,6 +197,26 @@ async def upload_pricelist(
             status_code=413,
             detail=f"File too large. Maximum size: {settings.max_upload_size_mb}MB",
         )
+
+    # Check if this is a TenderMargin RFQ template for instant zero-LLM import
+    rfq_parsed = None
+    if (upload.filename or "").lower().endswith(".xlsx"):
+        from core.rfq_excel import KIND_MATERIALS, KIND_WORKS, parse_rfq_excel
+
+        rfq_parsed = await asyncio.to_thread(parse_rfq_excel, content)
+        if rfq_parsed is not None:
+            if rfq_parsed.kind == KIND_WORKS:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Этот файл — ведомость работ подрядчика. Загрузите его в раздел «Расценки подрядчика».",
+                )
+            if rfq_parsed.kind != KIND_MATERIALS:
+                rfq_parsed = None
+            elif rfq_parsed.project_id is not None and rfq_parsed.project_id != project_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Этот шаблон КП сформирован для другого проекта.",
+                )
 
     upload_id = uuid.uuid4()
     upload_dir = Path(settings.upload_dir) / str(project_id) / "pricelist"
@@ -214,13 +235,98 @@ async def upload_pricelist(
         file_path=str(file_path),
     )
     db.add(pl_upload)
-    await db.commit()
-    await db.refresh(pl_upload)
+
+    if rfq_parsed is None:
+        await db.commit()
+        await db.refresh(pl_upload)
+        return PricelistUploadResult(
+            upload_id=pl_upload.id,
+            filename=pl_upload.filename,
+            supplier_label=pl_upload.supplier_label,
+        )
+
+    # Instant round-trip import of filled RFQ template (no LLM required)
+    source_tag = f"rfq:{label}"[:255]
+    async with _get_project_lock(project_id):
+        await db.flush()
+        mats = (
+            await db.execute(select(Material).where(Material.project_id == project_id))
+        ).scalars().all()
+
+        parsed_by_id = {it.entity_id: it for it in rfq_parsed.items}
+        imported_count = 0
+        affected_mat_ids: list[uuid.UUID] = []
+        library_entries: list[tuple[str, str, str, float]] = []
+
+        for mat in mats:
+            parsed_item = parsed_by_id.get(mat.id)
+            price = parsed_item.price if parsed_item is not None else None
+            note = parsed_item.note if parsed_item is not None else ""
+            status = "accepted" if price is not None else "pending"
+            if price is not None:
+                imported_count += 1
+                library_entries.append((
+                    _normalize_material_name(mat.name),
+                    note or mat.name,
+                    mat.unit or "",
+                    float(price),
+                ))
+
+            db.add(
+                PricelistMatch(
+                    project_id=project_id,
+                    pricelist_upload_id=pl_upload.id,
+                    material_id=mat.id,
+                    supplier_name=note or mat.name,
+                    supplier_price=price,
+                    confidence=1.0 if price is not None else 0.0,
+                    status=status,
+                    unit_mismatch=False,
+                    is_selected=False,
+                )
+            )
+            affected_mat_ids.append(mat.id)
+
+        await db.flush()
+        await _reconcile_selected_matches(project_id, affected_mat_ids, db)
+
+        if user_id is not None and library_entries:
+            lib_rows = (
+                await db.execute(
+                    select(SupplierPriceLibrary).where(SupplierPriceLibrary.user_id == user_id)
+                )
+            ).scalars().all()
+            lib_by_key = {(e.normalized_name, e.unit): e for e in lib_rows}
+            now = datetime.now(timezone.utc)
+
+            for norm_name, s_name, unit, price in library_entries:
+                ex = lib_by_key.get((norm_name, unit))
+                if ex is not None:
+                    ex.supplier_name = s_name
+                    ex.price = price
+                    ex.source = source_tag
+                    ex.updated_at = now
+                else:
+                    new_lib = SupplierPriceLibrary(
+                        user_id=user_id,
+                        normalized_name=norm_name,
+                        supplier_name=s_name,
+                        unit=unit,
+                        price=price,
+                        source=source_tag,
+                    )
+                    db.add(new_lib)
+                    lib_by_key[(norm_name, unit)] = new_lib
+
+        await db.commit()
+        await db.refresh(pl_upload)
 
     return PricelistUploadResult(
         upload_id=pl_upload.id,
         filename=pl_upload.filename,
         supplier_label=pl_upload.supplier_label,
+        is_rfq_template=True,
+        imported_count=imported_count,
     )
 
 

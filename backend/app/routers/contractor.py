@@ -4,6 +4,7 @@ import uuid
 from typing import List
 
 from fastapi import APIRouter, Depends, UploadFile
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
@@ -23,6 +24,7 @@ from app.schemas.pricelist import (
 )
 from app.services.contractor_pricelist_service import (
     detect_contractor_structure,
+    export_works_rfq_excel,
     get_contractor_task_status,
     start_contractor_mapping_task,
     upload_contractor_pricelist,
@@ -86,6 +88,23 @@ async def update_single_contractor_price(
     )
 
 
+@router.post("/projects/{project_id}/contractor-prices/export-rfq")
+async def export_contractor_works_rfq(
+    project_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    await get_project_or_404(project_id, current_user.id, db)
+    content = await export_works_rfq_excel(project_id, db)
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="rfq_works_{project_id}.xlsx"'
+        },
+    )
+
+
 @router.post(
     "/projects/{project_id}/contractor-pricelist/upload",
     response_model=PricelistUploadResult,
@@ -97,7 +116,7 @@ async def upload_contractor_pl(
     db: AsyncSession = Depends(get_db),
 ) -> PricelistUploadResult:
     await get_project_or_404(project_id, current_user.id, db)
-    return await upload_contractor_pricelist(project_id, file, db)
+    return await upload_contractor_pricelist(project_id, file, db, user_id=current_user.id)
 
 
 @router.post(

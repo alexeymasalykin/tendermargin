@@ -11,6 +11,8 @@ class PricelistUploadResult(BaseModel):
     upload_id: uuid.UUID
     filename: str
     supplier_label: str = ""
+    is_rfq_template: bool = False
+    imported_count: int = 0
 
 
 class PricelistUploadOut(BaseModel):

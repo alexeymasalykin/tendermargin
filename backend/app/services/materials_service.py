@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import io
+import sys
 import uuid
+from pathlib import Path
 from typing import List
 
+from fastapi import HTTPException
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from sqlalchemy import select
@@ -11,7 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.material import Material
 from app.models.pricelist import PricelistMatch
+from app.models.project import Project
 from app.schemas.materials import MaterialOut
+
+_REPO_ROOT = str(Path(__file__).resolve().parents[3])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 
 async def list_materials(
@@ -91,3 +99,42 @@ async def export_materials_excel(
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+async def export_materials_rfq_excel(
+    project_id: uuid.UUID, db: AsyncSession
+) -> bytes:
+    """Export clean supplier RFQ template without customer ceiling prices."""
+    from core.rfq_excel import RfqMaterialRow, build_materials_rfq_excel
+
+    proj = (
+        await db.execute(select(Project).where(Project.id == project_id))
+    ).scalar_one_or_none()
+    mats = (
+        await db.execute(
+            select(Material)
+            .where(Material.project_id == project_id)
+            .order_by(Material.name)
+        )
+    ).scalars().all()
+
+    if not mats:
+        raise HTTPException(
+            status_code=400,
+            detail="В проекте нет материалов. Сначала загрузите смету.",
+        )
+
+    rows = [
+        RfqMaterialRow(
+            material_id=str(m.id),
+            name=m.name,
+            unit=m.unit or "",
+            quantity=float(m.quantity),
+        )
+        for m in mats
+    ]
+    return build_materials_rfq_excel(
+        project_name=proj.name if proj else "Тендер",
+        project_id=str(project_id),
+        materials=rows,
+    )

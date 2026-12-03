@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.models.contractor import ContractorPrice, ContractorPriceLibrary
 from app.models.pricelist import MappingTask
+from app.models.project import Project
 from app.models.smeta import SmetaItem
 from app.schemas.pricelist import (
     PricelistMapStatus,
@@ -60,10 +61,55 @@ def _latest_contractor_file(project_id: uuid.UUID) -> Path | None:
     return files[0] if files else None
 
 
+async def export_works_rfq_excel(
+    project_id: uuid.UUID, db: AsyncSession
+) -> bytes:
+    """Export clean contractor work-rates RFQ template without customer ceiling prices."""
+    from core.rfq_excel import RfqWorkRow, build_works_rfq_excel
+
+    proj = (
+        await db.execute(select(Project).where(Project.id == project_id))
+    ).scalar_one_or_none()
+    works = (
+        await db.execute(
+            select(SmetaItem)
+            .where(
+                SmetaItem.project_id == project_id,
+                SmetaItem.item_type == "work",
+            )
+            .order_by(SmetaItem.number)
+        )
+    ).scalars().all()
+
+    if not works:
+        raise HTTPException(
+            status_code=400,
+            detail="В смете не найдено работ. Сначала загрузите смету.",
+        )
+
+    rows = [
+        RfqWorkRow(
+            smeta_item_id=str(w.id),
+            section=w.section or "",
+            code=w.code or "",
+            name=w.name,
+            unit=w.unit or "",
+            quantity=float(w.quantity),
+        )
+        for w in works
+    ]
+    return build_works_rfq_excel(
+        project_name=proj.name if proj else "Тендер",
+        project_id=str(project_id),
+        works=rows,
+    )
+
+
 async def upload_contractor_pricelist(
     project_id: uuid.UUID,
     upload: UploadFile,
     db: AsyncSession,
+    user_id: uuid.UUID | None = None,
 ) -> PricelistUploadResult:
     _validate_file(upload.filename or "")
     content = await upload.read()
@@ -75,6 +121,25 @@ async def upload_contractor_pricelist(
             detail=f"File too large. Maximum size: {settings.max_upload_size_mb}MB",
         )
 
+    rfq_parsed = None
+    if (upload.filename or "").lower().endswith(".xlsx"):
+        from core.rfq_excel import KIND_MATERIALS, KIND_WORKS, parse_rfq_excel
+
+        rfq_parsed = await asyncio.to_thread(parse_rfq_excel, content)
+        if rfq_parsed is not None:
+            if rfq_parsed.kind == KIND_MATERIALS:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Этот файл — запрос КП на материалы. Загрузите его в раздел «Прайсы поставщиков».",
+                )
+            if rfq_parsed.kind != KIND_WORKS:
+                rfq_parsed = None
+            elif rfq_parsed.project_id is not None and rfq_parsed.project_id != project_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Эта ведомость работ сформирована для другого проекта.",
+                )
+
     upload_dir = Path(settings.upload_dir) / str(project_id) / "contractor_pricelist"
     if upload_dir.exists():
         shutil.rmtree(upload_dir)
@@ -85,7 +150,59 @@ async def upload_contractor_pricelist(
     file_path = upload_dir / f"{upload_id}_{safe_name}"
     file_path.write_bytes(content)
 
-    return PricelistUploadResult(upload_id=upload_id, filename=safe_name)
+    if rfq_parsed is None:
+        return PricelistUploadResult(upload_id=upload_id, filename=safe_name)
+
+    # Instant round-trip import of filled works RFQ template (no LLM required)
+    cp_rows = (
+        await db.execute(
+            select(ContractorPrice).where(ContractorPrice.project_id == project_id)
+        )
+    ).scalars().all()
+    cp_by_item_id = {cp.smeta_item_id: cp for cp in cp_rows}
+
+    library: dict[str, ContractorPriceLibrary] = {}
+    if user_id is not None:
+        lib_res = await db.execute(
+            select(ContractorPriceLibrary).where(ContractorPriceLibrary.user_id == user_id)
+        )
+        library = {e.fsnb_code: e for e in lib_res.scalars().all()}
+
+    imported_count = 0
+    now = datetime.now(timezone.utc)
+    for item in rfq_parsed.items:
+        if item.price is None:
+            continue
+        cp = cp_by_item_id.get(item.entity_id)
+        if cp is None:
+            continue
+        cp.price = item.price
+        cp.updated_at = now
+        imported_count += 1
+
+        if user_id is not None and cp.fsnb_code:
+            lib_entry = library.get(cp.fsnb_code)
+            if lib_entry is not None:
+                lib_entry.price = item.price
+                lib_entry.updated_at = now
+            else:
+                new_lib = ContractorPriceLibrary(
+                    user_id=user_id,
+                    fsnb_code=cp.fsnb_code,
+                    name=cp.name,
+                    unit=cp.unit or "",
+                    price=item.price,
+                )
+                db.add(new_lib)
+                library[cp.fsnb_code] = new_lib
+
+    await db.commit()
+    return PricelistUploadResult(
+        upload_id=upload_id,
+        filename=safe_name,
+        is_rfq_template=True,
+        imported_count=imported_count,
+    )
 
 
 async def detect_contractor_structure(

@@ -15,7 +15,13 @@ export const pricelist = {
     if (supplierLabel?.trim()) {
       fd.append("supplier_label", supplierLabel.trim())
     }
-    return request<{ upload_id: string; filename: string; supplier_label: string }>(
+    return request<{
+      upload_id: string
+      filename: string
+      supplier_label: string
+      is_rfq_template?: boolean
+      imported_count?: number
+    }>(
       `/projects/${encodeURIComponent(projectId)}/pricelist/upload`,
       { method: "POST", headers: {}, body: fd }
     )

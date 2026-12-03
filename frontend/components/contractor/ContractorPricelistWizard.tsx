@@ -1,7 +1,7 @@
 "use client"
 import { useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
-import { Upload, ChevronDown, ChevronUp, AlertTriangle } from "lucide-react"
+import { Upload, Download, Loader2, ChevronDown, ChevronUp, AlertTriangle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { api } from "@/lib/api"
@@ -15,12 +15,14 @@ export function ContractorPricelistWizard({ projectId }: { projectId: string }) 
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [step, setStep] = useState<Step>("upload")
+  const [downloadingRfq, setDownloadingRfq] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [detecting, setDetecting] = useState(false)
   const [mapping, setMapping] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [structure, setStructure] = useState<PricelistStructure | null>(null)
+  const [rfqImported, setRfqImported] = useState<number | null>(null)
   const [summary, setSummary] = useState<{
     total: number
     filled: number
@@ -42,13 +44,44 @@ export function ContractorPricelistWizard({ projectId }: { projectId: string }) 
     return () => stopPolling()
   }, [])
 
+  async function handleDownloadRfq() {
+    setDownloadingRfq(true)
+    setError(null)
+    try {
+      const res = await fetch(
+        `/api/v1/projects/${encodeURIComponent(projectId)}/contractor-prices/export-rfq`,
+        { method: "POST", credentials: "include" }
+      )
+      if (!res.ok) throw new Error("Export failed")
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = `rfq-works-${projectId}.xlsx`
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch {
+      setError("Не удалось скачать ведомость работ")
+    } finally {
+      setDownloadingRfq(false)
+    }
+  }
+
   async function handleFile(file: File) {
     stopPolling()
     setUploading(true)
     setError(null)
     setSummary(null)
+    setRfqImported(null)
     try {
-      await api.contractor.uploadPricelist(projectId, file)
+      const uploaded = await api.contractor.uploadPricelist(projectId, file)
+      if (uploaded.is_rfq_template) {
+        setUploading(false)
+        setRfqImported(uploaded.imported_count ?? 0)
+        setStep("done")
+        router.refresh()
+        return
+      }
       setStep("detect")
       setUploading(false)
       setDetecting(true)
@@ -123,21 +156,35 @@ export function ContractorPricelistWizard({ projectId }: { projectId: string }) 
 
   return (
     <div className="border border-border rounded-lg bg-surface">
-      <button
-        type="button"
-        onClick={() => setOpen(v => !v)}
-        className="w-full flex items-center justify-between px-4 py-3 text-left hover:bg-muted/30 transition-colors"
-      >
-        <div className="flex items-center gap-2 text-sm font-medium">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+        <button
+          type="button"
+          onClick={() => setOpen(v => !v)}
+          className="flex items-center gap-2 text-sm font-medium text-left hover:text-primary transition-colors"
+        >
           <Upload className="w-4 h-4 text-muted-foreground" />
-          <span>Загрузить прайс подрядчика (автозаполнение через AI)</span>
-        </div>
-        {open ? (
-          <ChevronUp className="w-4 h-4 text-muted-foreground" />
-        ) : (
-          <ChevronDown className="w-4 h-4 text-muted-foreground" />
-        )}
-      </button>
+          <span>Загрузить заполненную ведомость работ или прайс подрядчика</span>
+          {open ? (
+            <ChevronUp className="w-4 h-4 text-muted-foreground" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-muted-foreground" />
+          )}
+        </button>
+
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleDownloadRfq}
+          disabled={downloadingRfq}
+        >
+          {downloadingRfq ? (
+            <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+          ) : (
+            <Download className="w-3.5 h-3.5 mr-1.5" />
+          )}
+          Скачать ведомость работ (.xlsx)
+        </Button>
+      </div>
 
       {open && (
         <div className="px-4 pb-4 pt-1 border-t border-border space-y-4">
@@ -147,9 +194,9 @@ export function ContractorPricelistWizard({ projectId }: { projectId: string }) 
               "border-border hover:border-primary/50"
             )}>
               <Upload className="w-6 h-6 text-muted-foreground mb-2" />
-              <p className="text-sm font-medium">Выберите прайс-лист подрядчика (.xlsx, .xls, .pdf)</p>
+              <p className="text-sm font-medium">Выберите заполненную ведомость работ или прайс подрядчика (.xlsx, .xls, .pdf)</p>
               <p className="text-xs text-muted-foreground mt-1">
-                Расценки автоматически сопоставятся с работами сметы и заполнят таблицу ниже
+                Заполненная ведомость из TenderMargin импортируется мгновенно без AI; сторонний прайс — через авто-маппинг
               </p>
               <input
                 type="file"
@@ -349,21 +396,28 @@ export function ContractorPricelistWizard({ projectId }: { projectId: string }) 
             </div>
           )}
 
-          {step === "done" && summary && (
+          {step === "done" && (summary || rfqImported !== null) && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <p className="text-sm text-success">
-                  ✓ Заполнено расценок: {summary.filled} из {summary.total}. Таблица ниже обновлена.
+                  {rfqImported !== null
+                    ? `✓ Распознана ведомость работ: мгновенно импортировано ${rfqImported} расценок (без AI). Таблица ниже обновлена.`
+                    : `✓ Заполнено расценок: ${summary!.filled} из ${summary!.total}. Таблица ниже обновлена.`}
                 </p>
                 <button
                   type="button"
-                  onClick={() => { setStep("upload"); setStructure(null); setSummary(null) }}
+                  onClick={() => {
+                    setStep("upload")
+                    setStructure(null)
+                    setSummary(null)
+                    setRfqImported(null)
+                  }}
                   className="text-xs text-muted-foreground hover:text-foreground underline"
                 >
-                  Загрузить другой прайс
+                  Загрузить другой файл
                 </button>
               </div>
-              {summary.mismatchCount > 0 && (
+              {summary && summary.mismatchCount > 0 && (
                 <p className="flex items-center gap-1.5 text-xs text-warning">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                   По {summary.mismatchCount} поз. не совпали единицы измерения (например, 100 м² vs м²) — цены не подставлены, введите их вручную.
@@ -371,9 +425,11 @@ export function ContractorPricelistWizard({ projectId }: { projectId: string }) 
               )}
             </div>
           )}
-
-          {error && <p className="text-sm text-destructive">{error}</p>}
         </div>
+      )}
+
+      {error && (
+        <p className="px-4 pb-3 text-sm text-destructive">{error}</p>
       )}
     </div>
   )

@@ -29,7 +29,12 @@ export const contractor = {
   uploadPricelist: (projectId: string, file: File) => {
     const fd = new FormData()
     fd.append("file", file)
-    return request<{ upload_id: string; filename: string }>(
+    return request<{
+      upload_id: string
+      filename: string
+      is_rfq_template?: boolean
+      imported_count?: number
+    }>(
       `/projects/${encodeURIComponent(projectId)}/contractor-pricelist/upload`,
       { method: "POST", headers: {}, body: fd }
     )

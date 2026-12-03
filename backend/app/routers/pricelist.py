@@ -75,7 +75,9 @@ async def upload_pricelist_file(
     db: AsyncSession = Depends(get_db),
 ) -> PricelistUploadResult:
     await get_project_or_404(project_id, current_user.id, db)
-    return await upload_pricelist(project_id, file, db, supplier_label=supplier_label)
+    return await upload_pricelist(
+        project_id, file, db, supplier_label=supplier_label, user_id=current_user.id
+    )
 
 
 @router.post(
