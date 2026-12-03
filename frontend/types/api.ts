@@ -158,6 +158,25 @@ export interface MarginResult {
 
 export type MarginStatus = "green" | "yellow" | "red" | "loss"
 
+export interface ContractorLibraryItem {
+  id: string
+  fsnb_code: string
+  name: string
+  unit: string
+  price: number | null
+  updated_at: string
+}
+
+export interface SupplierLibraryItem {
+  id: string
+  normalized_name: string
+  supplier_name: string
+  unit: string
+  price: number
+  source: string
+  updated_at: string
+}
+
 export interface ApiError {
   detail: string
   status?: number

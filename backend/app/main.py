@@ -12,6 +12,7 @@ from app.routers import materials as materials_router
 from app.routers import contractor as contractor_router
 from app.routers import pricelist as pricelist_router
 from app.routers import margin as margin_router
+from app.routers import library as library_router
 
 app = FastAPI(
     title="TenderMargin API",
@@ -39,6 +40,7 @@ app.include_router(materials_router.router, prefix="/api/v1")
 app.include_router(contractor_router.router, prefix="/api/v1")
 app.include_router(pricelist_router.router, prefix="/api/v1")
 app.include_router(margin_router.router, prefix="/api/v1")
+app.include_router(library_router.router, prefix="/api/v1")
 
 
 @app.get("/api/v1/health")

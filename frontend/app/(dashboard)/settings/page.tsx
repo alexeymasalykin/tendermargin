@@ -1,10 +1,17 @@
+import { PriceLibraryManager } from "@/components/settings/PriceLibraryManager"
+
 export default function SettingsPage() {
   return (
-    <div className="max-w-2xl space-y-4">
-      <h1 className="text-xl font-semibold tracking-tight text-foreground">Настройки профиля</h1>
-      <div className="rounded-lg border border-border bg-surface p-6">
-        <p className="text-sm text-muted-foreground">Раздел настроек находится в разработке.</p>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">
+          Библиотеки цен и настройки
+        </h1>
+        <p className="text-xs text-muted-foreground">
+          Сохранённые расценки и цены поставщиков автоматически подставляются в новые проекты
+        </p>
       </div>
+      <PriceLibraryManager />
     </div>
   )
 }
