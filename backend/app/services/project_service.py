@@ -85,11 +85,11 @@ async def build_progress(project_id: uuid.UUID, db: AsyncSession) -> ProjectProg
     total_contractor = c_row.total
     filled_contractor = c_row.filled
 
-    # --- Pricelist (batch: total + confirmed in one query) ---
+    # --- Pricelist (batch: distinct materials with matches vs confirmed) ---
     pricelist_counts = await db.execute(
         select(
-            func.count(PricelistMatch.id).label("total"),
-            func.count(PricelistMatch.id)
+            func.count(func.distinct(PricelistMatch.material_id)).label("total"),
+            func.count(func.distinct(PricelistMatch.material_id))
             .filter(PricelistMatch.status.in_(ACTIVE_MATCH_STATUSES))
             .label("accepted"),
         ).where(PricelistMatch.project_id == project_id)
@@ -102,7 +102,7 @@ async def build_progress(project_id: uuid.UUID, db: AsyncSession) -> ProjectProg
         materials_progress = MaterialsProgress(status="not_started")
     else:
         filled_materials_result = await db.execute(
-            select(func.count(PricelistMatch.id)).where(
+            select(func.count(func.distinct(PricelistMatch.material_id))).where(
                 PricelistMatch.project_id == project_id,
                 PricelistMatch.status.in_(ACTIVE_MATCH_STATUSES),
                 PricelistMatch.supplier_price.is_not(None),

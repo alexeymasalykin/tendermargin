@@ -7,10 +7,10 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 from fastapi import HTTPException, UploadFile
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -21,6 +21,7 @@ from app.schemas.pricelist import (
     PricelistMatchOut,
     PricelistMatchPartial,
     PricelistStructure,
+    PricelistUploadOut,
     PricelistUploadResult,
 )
 
@@ -37,6 +38,69 @@ MAPPING_BATCH_SIZE = 12
 
 # Strong references to running background tasks so GC cannot collect them mid-flight
 _BACKGROUND_TASKS: set[asyncio.Task] = set()
+_PROJECT_WRITE_LOCKS: dict[uuid.UUID, asyncio.Lock] = {}
+
+
+def _get_project_lock(project_id: uuid.UUID) -> asyncio.Lock:
+    lock = _PROJECT_WRITE_LOCKS.get(project_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _PROJECT_WRITE_LOCKS[project_id] = lock
+    return lock
+
+
+async def _reconcile_selected_matches(
+    project_id: uuid.UUID,
+    material_ids: list[uuid.UUID],
+    db: AsyncSession,
+    preferred_by_material: dict[uuid.UUID, uuid.UUID] | None = None,
+) -> None:
+    """Ensure exactly one optimal match is marked is_selected=True per material.
+
+    Rules:
+    - Active candidates are matches with status in ("accepted", "manual") and supplier_price is not None.
+    - If preferred_by_material specifies an active match, it wins.
+    - Otherwise, if a currently selected match is manual & active, keep it.
+    - Otherwise, select the cheapest active match.
+    - If no active matches exist, select the first available match (so single-supplier UI remains clean).
+    """
+    if not material_ids:
+        return
+
+    res = await db.execute(
+        select(PricelistMatch)
+        .where(
+            PricelistMatch.project_id == project_id,
+            PricelistMatch.material_id.in_(material_ids),
+        )
+        .order_by(
+            PricelistMatch.supplier_price.asc().nullslast(),
+            PricelistMatch.updated_at.desc(),
+        )
+    )
+    by_mat: dict[uuid.UUID, list[PricelistMatch]] = {}
+    for m in res.scalars().all():
+        by_mat.setdefault(m.material_id, []).append(m)
+
+    preferred = preferred_by_material or {}
+    for mat_id, candidates in by_mat.items():
+        active = [
+            c for c in candidates
+            if c.status in ("accepted", "manual") and c.supplier_price is not None
+        ]
+        winner: Optional[PricelistMatch] = None
+        pref_id = preferred.get(mat_id)
+        if pref_id is not None:
+            winner = next((c for c in active if c.id == pref_id), None)
+
+        if winner is None and active:
+            manual_sel = next((c for c in active if c.is_selected and c.status == "manual"), None)
+            winner = manual_sel if manual_sel is not None else active[0]
+        elif winner is None and candidates:
+            winner = candidates[0]
+
+        for c in candidates:
+            c.is_selected = winner is not None and c.id == winner.id
 
 
 def _validate_pricelist_file(filename: str) -> None:
@@ -103,10 +167,25 @@ def _resolve_core_structure(structure: PricelistStructure) -> dict:
     )
 
 
+async def _get_upload_or_latest(
+    project_id: uuid.UUID,
+    db: AsyncSession,
+    upload_id: Optional[uuid.UUID] = None,
+) -> Optional[PricelistUpload]:
+    stmt = select(PricelistUpload).where(PricelistUpload.project_id == project_id)
+    if upload_id is not None:
+        stmt = stmt.where(PricelistUpload.id == upload_id)
+    else:
+        stmt = stmt.order_by(PricelistUpload.created_at.desc()).limit(1)
+    res = await db.execute(stmt)
+    return res.scalar_one_or_none()
+
+
 async def upload_pricelist(
     project_id: uuid.UUID,
     upload: UploadFile,
     db: AsyncSession,
+    supplier_label: Optional[str] = None,
 ) -> PricelistUploadResult:
     _validate_pricelist_file(upload.filename or "")
     content = await upload.read()
@@ -118,10 +197,6 @@ async def upload_pricelist(
             detail=f"File too large. Maximum size: {settings.max_upload_size_mb}MB",
         )
 
-    # Clean up previous pricelist data for this project
-    await db.execute(delete(PricelistMatch).where(PricelistMatch.project_id == project_id))
-    await db.execute(delete(PricelistUpload).where(PricelistUpload.project_id == project_id))
-
     upload_id = uuid.uuid4()
     upload_dir = Path(settings.upload_dir) / str(project_id) / "pricelist"
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -129,29 +204,102 @@ async def upload_pricelist(
     file_path = upload_dir / f"{upload_id}_{safe_name}"
     file_path.write_bytes(content)
 
+    label = (supplier_label or "").strip()[:255] or Path(safe_name).stem[:255]
+
     pl_upload = PricelistUpload(
         id=upload_id,
         project_id=project_id,
         filename=safe_name,
+        supplier_label=label,
         file_path=str(file_path),
     )
     db.add(pl_upload)
     await db.commit()
     await db.refresh(pl_upload)
 
-    return PricelistUploadResult(upload_id=pl_upload.id, filename=pl_upload.filename)
+    return PricelistUploadResult(
+        upload_id=pl_upload.id,
+        filename=pl_upload.filename,
+        supplier_label=pl_upload.supplier_label,
+    )
+
+
+async def list_pricelist_uploads(
+    project_id: uuid.UUID, db: AsyncSession
+) -> List[PricelistUploadOut]:
+    res = await db.execute(
+        select(
+            PricelistUpload,
+            func.count(PricelistMatch.id).label("match_count"),
+        )
+        .outerjoin(
+            PricelistMatch,
+            PricelistMatch.pricelist_upload_id == PricelistUpload.id,
+        )
+        .where(PricelistUpload.project_id == project_id)
+        .group_by(PricelistUpload.id)
+        .order_by(PricelistUpload.created_at.desc())
+    )
+    return [
+        PricelistUploadOut(
+            id=u.id,
+            filename=u.filename,
+            supplier_label=u.supplier_label or Path(u.filename).stem,
+            match_count=int(cnt),
+            created_at=u.created_at,
+        )
+        for u, cnt in res.all()
+    ]
+
+
+async def delete_pricelist_upload(
+    project_id: uuid.UUID,
+    upload_id: uuid.UUID,
+    db: AsyncSession,
+) -> None:
+    pl_upload = await _get_upload_or_latest(project_id, db, upload_id=upload_id)
+    if pl_upload is None:
+        raise HTTPException(status_code=404, detail="Pricelist upload not found")
+
+    # Find materials whose selected match belonged to this upload
+    affected_res = await db.execute(
+        select(PricelistMatch.material_id).where(
+            PricelistMatch.project_id == project_id,
+            PricelistMatch.pricelist_upload_id == upload_id,
+            PricelistMatch.is_selected.is_(True),
+        )
+    )
+    affected_material_ids = [row[0] for row in affected_res.all()]
+
+    file_path = Path(pl_upload.file_path)
+    await db.execute(
+        delete(PricelistMatch).where(
+            PricelistMatch.project_id == project_id,
+            PricelistMatch.pricelist_upload_id == upload_id,
+        )
+    )
+    await db.delete(pl_upload)
+    await db.flush()
+
+    # Re-select cheapest active match from remaining uploads for affected materials
+    if affected_material_ids:
+        await _reconcile_selected_matches(project_id, affected_material_ids, db)
+
+    await db.commit()
+
+    try:
+        if file_path.exists():
+            file_path.unlink()
+    except OSError:
+        logger.warning("Could not remove deleted pricelist file %s", file_path)
 
 
 async def detect_structure(
-    project_id: uuid.UUID, db: AsyncSession
+    project_id: uuid.UUID,
+    db: AsyncSession,
+    upload_id: Optional[uuid.UUID] = None,
 ) -> PricelistStructure:
-    result = await db.execute(
-        select(PricelistUpload)
-        .where(PricelistUpload.project_id == project_id)
-        .order_by(PricelistUpload.created_at.desc())
-        .limit(1)
-    )
-    pl_upload = result.scalar_one_or_none()
+    pl_upload = await _get_upload_or_latest(project_id, db, upload_id=upload_id)
     if pl_upload is None:
         raise HTTPException(status_code=400, detail="No pricelist uploaded for this project")
 
@@ -231,6 +379,7 @@ async def _run_mapping_task(
     project_id: uuid.UUID,
     structure: PricelistStructure,
     user_id: uuid.UUID,
+    upload_id: Optional[uuid.UUID] = None,
 ) -> None:
     from app.database import AsyncSessionLocal
 
@@ -246,40 +395,50 @@ async def _run_mapping_task(
             )
             materials = mat_result.scalars().all()
 
-            pl_result = await db.execute(
-                select(PricelistUpload)
-                .where(PricelistUpload.project_id == project_id)
-                .order_by(PricelistUpload.created_at.desc())
-                .limit(1)
-            )
-            pl_upload = pl_result.scalar_one_or_none()
+            pl_upload = await _get_upload_or_latest(project_id, db, upload_id=upload_id)
             if pl_upload is None:
                 raise ValueError("No pricelist upload found")
-            initial_upload_id = pl_upload.id
+            target_upload_id = pl_upload.id
 
             task.total = len(materials)
             await db.commit()
 
-            # Library lookup: find cached prices for materials (skip LLM for known prices)
-            lib_result = await db.execute(
-                select(SupplierPriceLibrary).where(SupplierPriceLibrary.user_id == user_id)
+            # Check if this is the first pricelist with matches in the project;
+            # for additional supplier pricelists we want fresh matching against the new file
+            # rather than shadowing it with cached library prices from an earlier supplier.
+            other_matches_res = await db.execute(
+                select(PricelistMatch.id)
+                .where(
+                    PricelistMatch.project_id == project_id,
+                    (PricelistMatch.pricelist_upload_id != target_upload_id)
+                    | (PricelistMatch.pricelist_upload_id.is_(None)),
+                )
+                .limit(1)
             )
-            library = {(e.normalized_name, e.unit): e for e in lib_result.scalars().all()}
+            has_other_suppliers = other_matches_res.scalar_one_or_none() is not None
 
             cached_matches: dict[int, dict] = {}
             materials_for_llm: list[tuple[int, Material]] = []
-            for i, mat in enumerate(materials):
-                norm = _normalize_material_name(mat.name)
-                lib_entry = library.get((norm, mat.unit or ""))
-                if lib_entry:
-                    cached_matches[i] = {
-                        "supplier_name": lib_entry.supplier_name,
-                        "supplier_price": float(lib_entry.price),
-                        "confidence": 1.0,
-                        "unit_mismatch": False,
-                    }
-                else:
-                    materials_for_llm.append((i, mat))
+
+            if not has_other_suppliers:
+                lib_result = await db.execute(
+                    select(SupplierPriceLibrary).where(SupplierPriceLibrary.user_id == user_id)
+                )
+                library = {(e.normalized_name, e.unit): e for e in lib_result.scalars().all()}
+                for i, mat in enumerate(materials):
+                    norm = _normalize_material_name(mat.name)
+                    lib_entry = library.get((norm, mat.unit or ""))
+                    if lib_entry:
+                        cached_matches[i] = {
+                            "supplier_name": lib_entry.supplier_name,
+                            "supplier_price": float(lib_entry.price),
+                            "confidence": 1.0,
+                            "unit_mismatch": False,
+                        }
+                    else:
+                        materials_for_llm.append((i, mat))
+            else:
+                materials_for_llm = list(enumerate(materials))
 
             if cached_matches:
                 task.progress = len(cached_matches)
@@ -373,75 +532,69 @@ async def _run_mapping_task(
                     for _ in materials
                 ]
 
-            # Guard against race with a newer upload or a newer mapping task
-            cur_pl_res = await db.execute(
-                select(PricelistUpload.id)
-                .where(PricelistUpload.project_id == project_id)
-                .order_by(PricelistUpload.created_at.desc())
-                .limit(1)
-            )
-            latest_upload_id = cur_pl_res.scalar_one_or_none()
+            # Serialize match writes per project to prevent concurrent multi-supplier selection races
+            async with _get_project_lock(project_id):
+                still_exists = await _get_upload_or_latest(project_id, db, upload_id=target_upload_id)
+                if still_exists is None:
+                    task.status = "failed"
+                    task.error = "Pricelist upload was deleted during mapping"
+                    task.updated_at = datetime.now(timezone.utc)
+                    await db.commit()
+                    return
 
-            latest_task_res = await db.execute(
-                select(MappingTask.id)
-                .where(
-                    MappingTask.project_id == project_id,
-                    MappingTask.task_type == "supplier",
+                # Delete only previous matches for THIS upload, preserving other suppliers
+                await db.execute(
+                    delete(PricelistMatch).where(
+                        PricelistMatch.project_id == project_id,
+                        PricelistMatch.pricelist_upload_id == target_upload_id,
+                    )
                 )
-                .order_by(MappingTask.created_at.desc())
-                .limit(1)
-            )
-            latest_task_id = latest_task_res.scalar_one_or_none()
 
-            if latest_upload_id != initial_upload_id or latest_task_id != task_id:
-                task.status = "failed"
-                task.error = "Superseded by a newer upload or mapping task"
-                task.updated_at = datetime.now(timezone.utc)
-                await db.commit()
-                return
+                partials: list[dict] = []
+                for mat, match in zip(materials, matches_dicts):
+                    confidence = float(match.get("confidence", 0))
+                    supplier_price = match.get("supplier_price")
+                    unit_mismatch = bool(match.get("unit_mismatch", False))
+                    status = (
+                        "accepted"
+                        if confidence >= 0.85 and supplier_price is not None and not unit_mismatch
+                        else "pending"
+                    )
 
-            await db.execute(
-                delete(PricelistMatch).where(PricelistMatch.project_id == project_id)
-            )
-
-            partials: list[dict] = []
-            for mat, match in zip(materials, matches_dicts):
-                confidence = float(match.get("confidence", 0))
-                supplier_price = match.get("supplier_price")
-                unit_mismatch = bool(match.get("unit_mismatch", False))
-                # Do not auto-accept when unit_mismatch is detected
-                status = (
-                    "accepted"
-                    if confidence >= 0.85 and supplier_price is not None and not unit_mismatch
-                    else "pending"
-                )
-                pm = PricelistMatch(
-                    project_id=project_id,
-                    material_id=mat.id,
-                    supplier_name=match.get("supplier_name"),
-                    supplier_price=supplier_price,
-                    confidence=confidence,
-                    status=status,
-                    unit_mismatch=unit_mismatch,
-                )
-                db.add(pm)
-
-                partials.append(
-                    PricelistMatchPartial(
-                        material_name=mat.name,
+                    pm = PricelistMatch(
+                        project_id=project_id,
+                        pricelist_upload_id=target_upload_id,
+                        material_id=mat.id,
                         supplier_name=match.get("supplier_name"),
                         supplier_price=supplier_price,
                         confidence=confidence,
                         status=status,
                         unit_mismatch=unit_mismatch,
-                    ).model_dump()
+                        is_selected=False,
+                    )
+                    db.add(pm)
+
+                    partials.append(
+                        PricelistMatchPartial(
+                            material_name=mat.name,
+                            supplier_name=match.get("supplier_name"),
+                            supplier_price=supplier_price,
+                            confidence=confidence,
+                            status=status,
+                            unit_mismatch=unit_mismatch,
+                        ).model_dump()
+                    )
+
+                await db.flush()
+                await _reconcile_selected_matches(
+                    project_id, [m.id for m in materials], db
                 )
 
-            task.matches_json = partials
-            task.progress = len(materials)
-            task.status = "completed"
-            task.updated_at = datetime.now(timezone.utc)
-            await db.commit()
+                task.matches_json = partials
+                task.progress = len(materials)
+                task.status = "completed"
+                task.updated_at = datetime.now(timezone.utc)
+                await db.commit()
 
         except Exception as exc:
             logger.exception("Mapping task %s failed: %s", task_id, exc)
@@ -463,6 +616,7 @@ async def start_mapping_task(
     structure: PricelistStructure,
     user_id: uuid.UUID,
     db: AsyncSession,
+    upload_id: Optional[uuid.UUID] = None,
 ) -> str:
     task = MappingTask(
         project_id=project_id,
@@ -477,7 +631,7 @@ async def start_mapping_task(
     await db.refresh(task)
 
     bg_task = asyncio.create_task(
-        _run_mapping_task(task.id, project_id, structure, user_id)
+        _run_mapping_task(task.id, project_id, structure, user_id, upload_id=upload_id)
     )
     _BACKGROUND_TASKS.add(bg_task)
     bg_task.add_done_callback(_BACKGROUND_TASKS.discard)
@@ -519,15 +673,23 @@ async def list_pricelist_matches(
     project_id: uuid.UUID, db: AsyncSession
 ) -> List[PricelistMatchOut]:
     result = await db.execute(
-        select(PricelistMatch, Material.name, Material.unit)
+        select(PricelistMatch, Material.name, Material.unit, PricelistUpload.supplier_label, PricelistUpload.filename)
         .join(Material, PricelistMatch.material_id == Material.id)
+        .outerjoin(PricelistUpload, PricelistMatch.pricelist_upload_id == PricelistUpload.id)
         .where(PricelistMatch.project_id == project_id)
-        .order_by(PricelistMatch.updated_at)
+        .order_by(
+            Material.name.asc(),
+            PricelistMatch.is_selected.desc(),
+            PricelistMatch.supplier_price.asc().nullslast(),
+            PricelistMatch.updated_at.desc(),
+        )
     )
     return [
         PricelistMatchOut(
             id=m.id,
             material_id=m.material_id,
+            pricelist_upload_id=m.pricelist_upload_id,
+            supplier_label=s_label or (Path(fname).stem if fname else ""),
             material_name=name,
             material_unit=unit or "",
             supplier_name=m.supplier_name,
@@ -535,10 +697,64 @@ async def list_pricelist_matches(
             confidence=float(m.confidence) if m.confidence is not None else None,
             status=m.status,
             unit_mismatch=bool(m.unit_mismatch),
+            is_selected=bool(m.is_selected),
             updated_at=m.updated_at,
         )
-        for m, name, unit in result.all()
+        for m, name, unit, s_label, fname in result.all()
     ]
+
+
+async def select_pricelist_match(
+    project_id: uuid.UUID,
+    match_id: uuid.UUID,
+    db: AsyncSession,
+) -> PricelistMatchOut:
+    res = await db.execute(
+        select(PricelistMatch, Material.name, Material.unit, PricelistUpload.supplier_label, PricelistUpload.filename)
+        .join(Material, PricelistMatch.material_id == Material.id)
+        .outerjoin(PricelistUpload, PricelistMatch.pricelist_upload_id == PricelistUpload.id)
+        .where(
+            PricelistMatch.id == match_id,
+            PricelistMatch.project_id == project_id,
+        )
+    )
+    row = res.one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Match not found")
+
+    target_match, mat_name, mat_unit, s_label, fname = row
+    if target_match.supplier_price is None:
+        raise HTTPException(status_code=400, detail="Cannot select a match without a price")
+
+    if target_match.status in ("pending", "rejected"):
+        target_match.status = "accepted"
+    target_match.updated_at = datetime.now(timezone.utc)
+
+    await _reconcile_selected_matches(
+        project_id,
+        [target_match.material_id],
+        db,
+        preferred_by_material={target_match.material_id: target_match.id},
+    )
+
+    await db.commit()
+    await db.refresh(target_match)
+
+    return PricelistMatchOut(
+        id=target_match.id,
+        material_id=target_match.material_id,
+        pricelist_upload_id=target_match.pricelist_upload_id,
+        supplier_label=s_label or (Path(fname).stem if fname else ""),
+        material_name=mat_name,
+        material_unit=mat_unit or "",
+        supplier_name=target_match.supplier_name,
+        supplier_price=float(target_match.supplier_price) if target_match.supplier_price is not None else None,
+        confidence=float(target_match.confidence) if target_match.confidence is not None else None,
+        status=target_match.status,
+        unit_mismatch=bool(target_match.unit_mismatch),
+        is_selected=bool(target_match.is_selected),
+        updated_at=target_match.updated_at,
+    )
 
 
 async def update_matches(
@@ -550,15 +766,23 @@ async def update_matches(
     result = await db.execute(
         select(PricelistMatch).where(PricelistMatch.project_id == project_id)
     )
-    matches_map = {str(m.id): m for m in result.scalars().all()}
+    all_matches = result.scalars().all()
+    matches_map = {str(m.id): m for m in all_matches}
 
     mat_result = await db.execute(
         select(Material).where(Material.project_id == project_id)
     )
     materials_by_id = {m.id: m for m in mat_result.scalars().all()}
 
+    up_result = await db.execute(
+        select(PricelistUpload).where(PricelistUpload.project_id == project_id)
+    )
+    uploads_by_id = {u.id: u for u in up_result.scalars().all()}
+
     updated: list[PricelistMatch] = []
     library_entries: list[tuple[str, str, str, float, str]] = []
+    preferred_by_mat: dict[uuid.UUID, uuid.UUID] = {}
+    affected_mat_ids: list[uuid.UUID] = []
 
     for upd in updates:
         match = matches_map.get(str(upd["id"]))
@@ -581,9 +805,10 @@ async def update_matches(
 
         match.updated_at = datetime.now(timezone.utc)
         updated.append(match)
+        affected_mat_ids.append(match.material_id)
 
-        # Sync both accepted and manual matches with a valid price into user's supplier library
         if match.status in ("accepted", "manual") and match.supplier_price is not None:
+            preferred_by_mat[match.material_id] = match.id
             mat = materials_by_id.get(match.material_id)
             if mat:
                 library_entries.append((
@@ -593,6 +818,11 @@ async def update_matches(
                     float(match.supplier_price),
                     "manual" if match.status == "manual" else "pricelist",
                 ))
+
+    await db.flush()
+    await _reconcile_selected_matches(
+        project_id, affected_mat_ids, db, preferred_by_material=preferred_by_mat
+    )
 
     for norm_name, supplier_name, unit, price, source in library_entries:
         existing = await db.execute(
@@ -623,10 +853,13 @@ async def update_matches(
     out: list[PricelistMatchOut] = []
     for m in updated:
         mat = materials_by_id.get(m.material_id)
+        up = uploads_by_id.get(m.pricelist_upload_id) if m.pricelist_upload_id else None
         out.append(
             PricelistMatchOut(
                 id=m.id,
                 material_id=m.material_id,
+                pricelist_upload_id=m.pricelist_upload_id,
+                supplier_label=(up.supplier_label or Path(up.filename).stem) if up else "",
                 material_name=mat.name if mat else "",
                 material_unit=(mat.unit or "") if mat else "",
                 supplier_name=m.supplier_name,
@@ -634,6 +867,7 @@ async def update_matches(
                 confidence=float(m.confidence) if m.confidence is not None else None,
                 status=m.status,
                 unit_mismatch=bool(m.unit_mismatch),
+                is_selected=bool(m.is_selected),
                 updated_at=m.updated_at,
             )
         )

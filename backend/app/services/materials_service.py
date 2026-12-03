@@ -22,16 +22,27 @@ async def list_materials(
         .outerjoin(
             PricelistMatch,
             (PricelistMatch.material_id == Material.id)
-            & (PricelistMatch.project_id == project_id),
+            & (PricelistMatch.project_id == project_id)
+            & (PricelistMatch.status.in_(("accepted", "manual")))
+            & (PricelistMatch.supplier_price.is_not(None)),
         )
         .where(Material.project_id == project_id)
-        .order_by(Material.name)
+        .order_by(
+            Material.name,
+            PricelistMatch.is_selected.desc().nullslast(),
+            PricelistMatch.supplier_price.asc().nullslast(),
+            PricelistMatch.updated_at.desc().nullslast(),
+        )
     )
     rows = result.all()
 
+    seen_ids: set[uuid.UUID] = set()
     materials = []
     for mat, match in rows:
-        sp = float(match.supplier_price) if match and match.supplier_price else None
+        if mat.id in seen_ids:
+            continue
+        seen_ids.add(mat.id)
+        sp = float(match.supplier_price) if match and match.supplier_price is not None else None
         supplier_total = float(mat.quantity) * sp if sp is not None else None
         materials.append(
             MaterialOut(

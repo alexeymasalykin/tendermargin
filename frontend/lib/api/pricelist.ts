@@ -1,26 +1,38 @@
 import { request } from "./client"
-import type { PricelistMatch, PricelistStructure } from "@/types/api"
+import type { PricelistMatch, PricelistStructure, PricelistUpload } from "@/types/api"
 
 export const pricelist = {
-  upload: (projectId: string, file: File) => {
+  uploads: (projectId: string) =>
+    request<PricelistUpload[]>(`/projects/${encodeURIComponent(projectId)}/pricelist/uploads`),
+  deleteUpload: (projectId: string, uploadId: string) =>
+    request<void>(
+      `/projects/${encodeURIComponent(projectId)}/pricelist/uploads/${encodeURIComponent(uploadId)}`,
+      { method: "DELETE" }
+    ),
+  upload: (projectId: string, file: File, supplierLabel?: string) => {
     const fd = new FormData()
     fd.append("file", file)
-    return request<{ upload_id: string; filename: string }>(
+    if (supplierLabel?.trim()) {
+      fd.append("supplier_label", supplierLabel.trim())
+    }
+    return request<{ upload_id: string; filename: string; supplier_label: string }>(
       `/projects/${encodeURIComponent(projectId)}/pricelist/upload`,
       { method: "POST", headers: {}, body: fd }
     )
   },
-  detectStructure: (projectId: string) =>
-    request<PricelistStructure>(
-      `/projects/${encodeURIComponent(projectId)}/pricelist/detect-structure`,
+  detectStructure: (projectId: string, uploadId?: string) => {
+    const qs = uploadId ? `?upload_id=${encodeURIComponent(uploadId)}` : ""
+    return request<PricelistStructure>(
+      `/projects/${encodeURIComponent(projectId)}/pricelist/detect-structure${qs}`,
       { method: "POST" }
-    ),
-  map: (projectId: string, structure: PricelistStructure) =>
+    )
+  },
+  map: (projectId: string, structure: PricelistStructure, uploadId?: string) =>
     request<{ task_id: string }>(
       `/projects/${encodeURIComponent(projectId)}/pricelist/map`,
       {
         method: "POST",
-        body: JSON.stringify({ structure }),
+        body: JSON.stringify({ structure, upload_id: uploadId ?? null }),
       }
     ),
   mapStatus: (projectId: string, taskId: string) =>
@@ -29,6 +41,11 @@ export const pricelist = {
     ),
   matches: (projectId: string) =>
     request<PricelistMatch[]>(`/projects/${encodeURIComponent(projectId)}/pricelist/matches`),
+  selectMatch: (projectId: string, matchId: string) =>
+    request<PricelistMatch>(
+      `/projects/${encodeURIComponent(projectId)}/pricelist/matches/${encodeURIComponent(matchId)}/select`,
+      { method: "POST" }
+    ),
   updateMatches: (
     projectId: string,
     updates: {

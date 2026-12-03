@@ -1,12 +1,13 @@
 import { cookies } from "next/headers"
 import { PricelistWizard } from "@/components/pricelist/PricelistWizard"
+import { PricelistUploadsList } from "@/components/pricelist/PricelistUploadsList"
 import { MappingTable } from "@/components/pricelist/MappingTable"
 import { INTERNAL_API_URL } from "@/lib/api/server"
 
-async function getMatches(projectId: string) {
+async function fetchAuthed(path: string) {
   const cookieStore = await cookies()
   const token = cookieStore.get("access_token")
-  const res = await fetch(`${INTERNAL_API_URL}/api/v1/projects/${projectId}/pricelist/matches`, {
+  const res = await fetch(`${INTERNAL_API_URL}${path}`, {
     headers: { Cookie: `access_token=${token?.value}` },
     cache: "no-store",
   })
@@ -16,17 +17,21 @@ async function getMatches(projectId: string) {
 
 export default async function PricelistPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const matches = await getMatches(id)
+  const [uploads, matches] = await Promise.all([
+    fetchAuthed(`/api/v1/projects/${id}/pricelist/uploads`),
+    fetchAuthed(`/api/v1/projects/${id}/pricelist/matches`),
+  ])
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h1 className="text-xl font-semibold tracking-tight text-foreground">Прайсы поставщиков</h1>
         <p className="text-xs text-muted-foreground">
-          Загрузите прайс — система автоматически сопоставит позиции со сметой
+          Загрузите один или несколько прайсов — система сравнит предложения и выберет лучшую цену
         </p>
       </div>
 
+      <PricelistUploadsList projectId={id} uploads={uploads} />
       <PricelistWizard projectId={id} />
 
       {matches.length > 0 && (

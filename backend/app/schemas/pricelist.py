@@ -10,6 +10,17 @@ from pydantic import BaseModel, Field
 class PricelistUploadResult(BaseModel):
     upload_id: uuid.UUID
     filename: str
+    supplier_label: str = ""
+
+
+class PricelistUploadOut(BaseModel):
+    id: uuid.UUID
+    filename: str
+    supplier_label: str
+    match_count: int = 0
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
 
 
 class PricelistStructure(BaseModel):
@@ -31,6 +42,7 @@ class PricelistStructure(BaseModel):
 
 class PricelistMapRequest(BaseModel):
     structure: PricelistStructure
+    upload_id: Optional[uuid.UUID] = None
 
 
 class PricelistMapStarted(BaseModel):
@@ -57,6 +69,8 @@ class PricelistMapStatus(BaseModel):
 class PricelistMatchOut(BaseModel):
     id: uuid.UUID
     material_id: uuid.UUID
+    pricelist_upload_id: Optional[uuid.UUID] = None
+    supplier_label: str = ""
     material_name: str = ""
     material_unit: str = ""
     supplier_name: Optional[str] = None
@@ -64,6 +78,7 @@ class PricelistMatchOut(BaseModel):
     confidence: Optional[float] = None
     status: str
     unit_mismatch: bool = False
+    is_selected: bool = True
     updated_at: datetime
 
     model_config = {"from_attributes": True}

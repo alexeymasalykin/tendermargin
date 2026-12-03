@@ -122,7 +122,11 @@ async def calculate_margin(
             PricelistMatch.status.in_(ACTIVE_MATCH_STATUSES),
             PricelistMatch.supplier_price.is_not(None),
         )
-        .order_by(PricelistMatch.updated_at.desc())
+        .order_by(
+            PricelistMatch.is_selected.desc(),
+            PricelistMatch.supplier_price.asc(),
+            PricelistMatch.updated_at.desc(),
+        )
     )
     price_by_material_id: dict[uuid.UUID, float] = {}
     price_by_name_unit: dict[tuple[str, str], float] = {}

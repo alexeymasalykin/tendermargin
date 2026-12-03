@@ -84,12 +84,39 @@ export function MappingTable({ projectId, initial }: { projectId: string; initia
     }
   }
 
+  async function handleSelect(id: string, materialId: string) {
+    try {
+      const updated = await api.pricelist.selectMatch(projectId, id)
+      setMatches(prev =>
+        prev.map(m =>
+          m.material_id === materialId
+            ? m.id === id
+              ? { ...m, ...updated, is_selected: true }
+              : { ...m, is_selected: false }
+            : m
+        )
+      )
+      toast.success("Поставщик выбран для расчёта", { duration: 1500 })
+    } catch {
+      toast.error("Ошибка выбора поставщика")
+    }
+  }
+
+  const countByMaterial = matches.reduce<Record<string, number>>((acc, m) => {
+    acc[m.material_id] = (acc[m.material_id] ?? 0) + 1
+    return acc
+  }, {})
+  const hasMultipleSuppliers = Object.values(countByMaterial).some(c => c > 1)
+
   return (
-    <div className="border border-border rounded-lg overflow-x-auto">
+    <div className="border border-border rounded-lg overflow-x-auto bg-surface">
       <table className="w-full text-sm">
         <thead className="bg-muted/50">
           <tr>
             <th className="px-4 py-3 text-left font-medium text-muted-foreground">Материал</th>
+            {hasMultipleSuppliers && (
+              <th className="px-4 py-3 text-left font-medium text-muted-foreground">Поставщик</th>
+            )}
             <th className="px-4 py-3 text-left font-medium text-muted-foreground">Найдено в прайсе</th>
             <th className="px-4 py-3 text-center font-medium text-muted-foreground">Совпадение</th>
             <th className="px-4 py-3 text-center font-medium text-muted-foreground">Статус</th>
@@ -101,14 +128,33 @@ export function MappingTable({ projectId, initial }: { projectId: string; initia
           {matches.map(m => {
             const Icon = CONF_ICON(m.confidence)
             const st = STATUS_LABEL[m.status] ?? STATUS_LABEL.pending
+            const isAlt = (countByMaterial[m.material_id] ?? 1) > 1 && m.is_selected === false
             return (
-              <tr key={m.id} className="hover:bg-muted/20">
+              <tr
+                key={m.id}
+                className={cn(
+                  "hover:bg-muted/20",
+                  isAlt && "opacity-70 bg-muted/10"
+                )}
+              >
                 <td className="px-4 py-3 font-medium text-sm">
                   <div>{m.material_name}</div>
                   {m.material_unit && (
                     <span className="text-xs text-muted-foreground font-normal">{m.material_unit}</span>
                   )}
                 </td>
+                {hasMultipleSuppliers && (
+                  <td className="px-4 py-3 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-medium text-foreground">{m.supplier_label || "—"}</span>
+                      {m.is_selected && (
+                        <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary text-[11px] font-medium">
+                          Выбран
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                )}
                 <td className="px-4 py-3 text-muted-foreground">
                   <div className="flex items-center gap-2">
                     <span>{m.supplier_name ?? "—"}</span>
@@ -153,6 +199,15 @@ export function MappingTable({ projectId, initial }: { projectId: string; initia
                 </td>
                 <td className="px-4 py-3 text-right">
                   <div className="inline-flex items-center gap-1">
+                    {isAlt && m.supplier_price != null && m.status !== "rejected" && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelect(m.id, m.material_id)}
+                        className="px-2 py-1 rounded border border-border text-xs font-medium hover:border-primary hover:text-primary transition-colors"
+                      >
+                        Выбрать
+                      </button>
+                    )}
                     {m.status === "pending" && m.supplier_price != null && (
                       <button
                         type="button"

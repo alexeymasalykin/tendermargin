@@ -446,3 +446,152 @@ async def test_run_mapping_task_end_to_end_and_list_matches(
     assert matches_by_name["Кабель ВВГнг 3х1,5"]["supplier_price"] == 85.0
     assert matches_by_name["Кабель ВВГнг 3х1,5"]["unit_mismatch"] is True
     assert matches_by_name["Кабель ВВГнг 3х1,5"]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_multi_supplier_pricelists_compare_select_and_delete(
+    auth_client: AsyncClient, project_id: str, db_session
+) -> None:
+    """Multiple supplier pricelists coexist, cheapest is auto-selected, manual select updates margin/materials, delete re-selects."""
+    from contextlib import asynccontextmanager
+    from sqlalchemy import select as _sel
+    from app.models.material import Material as _Mat
+    from app.models.pricelist import MappingTask
+    from app.models.project import Project
+    from app.models.smeta import SmetaItem
+    from app.schemas.pricelist import PricelistStructure
+    from app.services.pricelist_service import _run_mapping_task
+    from core.pricelist_mapper import MappingMatch
+
+    proj = (
+        await db_session.execute(_sel(Project).where(Project.id == uuid.UUID(project_id)))
+    ).scalar_one()
+
+    mat = _Mat(
+        project_id=proj.id,
+        name="Кабель ВВГнг 3х1,5",
+        unit="м",
+        quantity=100,
+        smeta_total=12000,
+        codes=[],
+    )
+    db_session.add(mat)
+    await db_session.flush()
+    db_session.add(
+        SmetaItem(
+            project_id=proj.id,
+            material_id=mat.id,
+            number=1,
+            code="ФСБЦ-01",
+            name="Кабель ВВГнг 3х1,5",
+            unit="м",
+            quantity=100,
+            unit_price=120,
+            total_price=12000,
+            item_type="material",
+            section="Электрика",
+        )
+    )
+    await db_session.commit()
+
+    # Upload supplier A and supplier B
+    up_a = await auth_client.post(
+        f"/api/v1/projects/{project_id}/pricelist/upload",
+        data={"supplier_label": "ЭТМ"},
+        files={"file": ("etm.xlsx", io.BytesIO(_make_xlsx_bytes()), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert up_a.status_code == 200
+    up_a_id = uuid.UUID(up_a.json()["upload_id"])
+    assert up_a.json()["supplier_label"] == "ЭТМ"
+
+    up_b = await auth_client.post(
+        f"/api/v1/projects/{project_id}/pricelist/upload",
+        data={"supplier_label": "Петрович"},
+        files={"file": ("petrovich.xlsx", io.BytesIO(_make_xlsx_bytes()), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert up_b.status_code == 200
+    up_b_id = uuid.UUID(up_b.json()["upload_id"])
+
+    # Both uploads must be listed
+    uploads_resp = await auth_client.get(f"/api/v1/projects/{project_id}/pricelist/uploads")
+    assert uploads_resp.status_code == 200
+    assert len(uploads_resp.json()) == 2
+
+    @asynccontextmanager
+    async def _fake_session_ctx():
+        yield db_session
+
+    structure = PricelistStructure(
+        header_row=0, name_col=0, unit_col=1, price_col=2, vat_included=False, vat_rate=20.0
+    )
+
+    # Map supplier A (price = 100)
+    t_a = MappingTask(project_id=proj.id, task_type="supplier", status="running", progress=0, total=0, matches_json=[])
+    db_session.add(t_a)
+    await db_session.commit()
+
+    with (
+        patch("app.database.AsyncSessionLocal", _fake_session_ctx),
+        patch(
+            "core.pricelist_mapper.map_materials",
+            return_value=[
+                MappingMatch(
+                    material_index=0, pricelist_index=0, confidence=0.95, reason="ok",
+                    supplier_name="Кабель ЭТМ", supplier_price=100.0, supplier_unit="м",
+                )
+            ],
+        ),
+    ):
+        await _run_mapping_task(t_a.id, proj.id, structure, proj.user_id, upload_id=up_a_id)
+
+    # Map supplier B (cheaper price = 80 -> must auto-select B over A)
+    t_b = MappingTask(project_id=proj.id, task_type="supplier", status="running", progress=0, total=0, matches_json=[])
+    db_session.add(t_b)
+    await db_session.commit()
+
+    with (
+        patch("app.database.AsyncSessionLocal", _fake_session_ctx),
+        patch(
+            "core.pricelist_mapper.map_materials",
+            return_value=[
+                MappingMatch(
+                    material_index=0, pricelist_index=0, confidence=0.95, reason="ok",
+                    supplier_name="Кабель Петрович", supplier_price=80.0, supplier_unit="м",
+                )
+            ],
+        ),
+    ):
+        await _run_mapping_task(t_b.id, proj.id, structure, proj.user_id, upload_id=up_b_id)
+
+    matches = (await auth_client.get(f"/api/v1/projects/{project_id}/pricelist/matches")).json()
+    assert len(matches) == 2
+    by_label = {m["supplier_label"]: m for m in matches}
+    assert by_label["Петрович"]["is_selected"] is True
+    assert by_label["ЭТМ"]["is_selected"] is False
+
+    # Margin and materials list must use selected price (80) without duplicating rows
+    mats_resp = (await auth_client.get(f"/api/v1/projects/{project_id}/materials")).json()
+    assert len(mats_resp) == 1
+    assert mats_resp[0]["supplier_price"] == 80.0
+
+    margin_b = (await auth_client.get(f"/api/v1/projects/{project_id}/margin")).json()
+    assert margin_b["direct_cost"] == pytest.approx(8000.0)
+
+    # Manually select supplier A (price = 100)
+    sel_resp = await auth_client.post(
+        f"/api/v1/projects/{project_id}/pricelist/matches/{by_label['ЭТМ']['id']}/select"
+    )
+    assert sel_resp.status_code == 200
+    assert sel_resp.json()["is_selected"] is True
+
+    margin_a = (await auth_client.get(f"/api/v1/projects/{project_id}/margin")).json()
+    assert margin_a["direct_cost"] == pytest.approx(10000.0)
+
+    # Delete supplier A -> supplier B (80) must be auto-reselected
+    del_resp = await auth_client.delete(
+        f"/api/v1/projects/{project_id}/pricelist/uploads/{up_a_id}"
+    )
+    assert del_resp.status_code == 204
+
+    margin_after = (await auth_client.get(f"/api/v1/projects/{project_id}/margin")).json()
+    assert margin_after["direct_cost"] == pytest.approx(8000.0)

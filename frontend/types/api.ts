@@ -92,9 +92,19 @@ export interface PricelistStructure {
   extra?: Record<string, unknown>
 }
 
+export interface PricelistUpload {
+  id: string
+  filename: string
+  supplier_label: string
+  match_count: number
+  created_at: string
+}
+
 export interface PricelistMatch {
   id: string
   material_id: string
+  pricelist_upload_id?: string | null
+  supplier_label?: string
   material_name: string
   material_unit?: string
   supplier_name: string | null
@@ -102,6 +112,7 @@ export interface PricelistMatch {
   confidence: number | null
   status: "pending" | "accepted" | "manual" | "rejected"
   unit_mismatch?: boolean
+  is_selected?: boolean
 }
 
 export interface MarginItem {

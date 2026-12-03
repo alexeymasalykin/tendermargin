@@ -25,6 +25,8 @@ export function PricelistWizard({ projectId }: { projectId: string }) {
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [structure, setStructure] = useState<PricelistStructure | null>(null)
+  const [supplierLabel, setSupplierLabel] = useState("")
+  const [uploadId, setUploadId] = useState<string | null>(null)
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const pollGenRef = useRef(0)
@@ -46,11 +48,12 @@ export function PricelistWizard({ projectId }: { projectId: string }) {
     setUploading(true)
     setError(null)
     try {
-      await api.pricelist.upload(projectId, file)
+      const uploaded = await api.pricelist.upload(projectId, file, supplierLabel)
+      setUploadId(uploaded.upload_id)
       setStep("detect")
       setUploading(false)
       setDetecting(true)
-      const s = await api.pricelist.detectStructure(projectId)
+      const s = await api.pricelist.detectStructure(projectId, uploaded.upload_id)
       setStructure(s)
       setDetecting(false)
     } catch (e: unknown) {
@@ -78,7 +81,7 @@ export function PricelistWizard({ projectId }: { projectId: string }) {
         vat_included: structure.vat_included,
         vat_rate: Math.max(0, structure.vat_rate),
       }
-      const result = await api.pricelist.map(projectId, payload)
+      const result = await api.pricelist.map(projectId, payload, uploadId ?? undefined)
       const tid = result.task_id
 
       pollTimerRef.current = setInterval(async () => {
@@ -140,19 +143,39 @@ export function PricelistWizard({ projectId }: { projectId: string }) {
       </div>
 
       {step === "upload" && (
-        <label className={cn(
-          "flex flex-col items-center justify-center border-2 border-dashed rounded-lg p-12 cursor-pointer transition-colors max-w-2xl",
-          "border-border hover:border-primary/50"
-        )}>
-          <Upload className="w-8 h-8 text-muted-foreground mb-3" />
-          <p className="text-sm font-medium">Загрузите прайс поставщика (.xlsx, .pdf)</p>
-          <input
-            type="file" accept=".xlsx,.xls,.pdf" className="sr-only"
-            onChange={e => { const f = e.target.files?.[0]; if (f) handleFile(f) }}
-            disabled={uploading}
-          />
-          {uploading && <p className="text-xs text-muted-foreground mt-2">Загрузка...</p>}
-        </label>
+        <div className="space-y-3 max-w-2xl">
+          <label className="block space-y-1 text-xs">
+            <span className="text-muted-foreground">Название поставщика (опционально)</span>
+            <input
+              type="text"
+              value={supplierLabel}
+              onChange={e => setSupplierLabel(e.target.value)}
+              placeholder="Например: ЭТМ, Петрович, ООО СтройСнаб"
+              disabled={uploading}
+              className="w-full px-3 py-1.5 rounded-md border border-border bg-surface text-sm focus:outline-none focus:ring-1 focus:ring-primary"
+            />
+          </label>
+          <label className={cn(
+            "flex flex-col items-center justify-center border-2 border-dashed rounded-lg p-10 cursor-pointer transition-colors",
+            "border-border hover:border-primary/50"
+          )}>
+            <Upload className="w-8 h-8 text-muted-foreground mb-3" />
+            <p className="text-sm font-medium">Загрузите прайс поставщика (.xlsx, .pdf)</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              Можно загрузить несколько прайсов — система сравнит цены и выберет лучший вариант
+            </p>
+            <input
+              type="file" accept=".xlsx,.xls,.pdf" className="sr-only"
+              onChange={e => {
+                const f = e.target.files?.[0]
+                e.target.value = ""
+                if (f) handleFile(f)
+              }}
+              disabled={uploading}
+            />
+            {uploading && <p className="text-xs text-muted-foreground mt-2">Загрузка...</p>}
+          </label>
+        </div>
       )}
 
       {step === "detect" && (
@@ -342,7 +365,12 @@ export function PricelistWizard({ projectId }: { projectId: string }) {
           <p className="text-sm text-success">✓ Маппинг завершён. Проверьте результаты ниже.</p>
           <button
             type="button"
-            onClick={() => { setStep("upload"); setStructure(null) }}
+            onClick={() => {
+              setStep("upload")
+              setStructure(null)
+              setSupplierLabel("")
+              setUploadId(null)
+            }}
             className="text-xs text-muted-foreground hover:text-foreground underline"
           >
             Загрузить новый прайс
